@@ -68,6 +68,14 @@
         <translation>三维地震体小波分解...</translation>
     </message>
     <message>
+        <source>3D Volume MODWT Reconstruction (Sihe)...</source>
+        <translation>三维地震体 MODWT 重构（寺河算法）...</translation>
+    </message>
+    <message>
+        <source>Sihe U-Net ONNX Inference...</source>
+        <translation>寺河 U-Net ONNX 推理...</translation>
+    </message>
+    <message>
         <source>Machine Learning</source>
         <translation>机器学习</translation>
     </message>
@@ -1187,6 +1195,200 @@ The real algorithm backend will be added in P3 after the client confirms:/n  D1 
 真正的算法后端将在 P3 阶段、甲方确认以下事项后接入：
   D1——自研 PyTorch U-Net 还是购买 dGB 商业授权；
   D4——带标注的训练样本及其格式。</translation>
+    </message>
+</context>
+<context>
+    <name>uiGeoDevKitMODWTDlg</name>
+    <message>
+        <source>3D Volume MODWT Reconstruction</source>
+        <translation>三维地震体 MODWT 重构</translation>
+    </message>
+    <message>
+        <source>Sihe workbench a-trous MODWT: select MRA bands to reconstruct</source>
+        <translation>寺河工作台 à trous MODWT：选择要重构的多分辨率分量</translation>
+    </message>
+    <message>
+        <source>Input 3D seismic volume</source>
+        <translation>输入三维地震体</translation>
+    </message>
+    <message>
+        <source>Wavelet basis</source>
+        <translation>小波基</translation>
+    </message>
+    <message>
+        <source>Decomposition levels (1..L)</source>
+        <translation>分解级数（1..L）</translation>
+    </message>
+    <message>
+        <source>AJ (coarse approximation)</source>
+        <translation>AJ（最粗近似层）</translation>
+    </message>
+    <message>
+        <source>Output name prefix</source>
+        <translation>输出体名称前缀</translation>
+    </message>
+    <message>
+        <source>MODWT does not decimate: all bands stay on the original grid. Circular boundary. Summing all bands reconstructs the input exactly.</source>
+        <translation>MODWT 不降采样：所有分量都保持原始网格。循环边界。全部分量求和可精确还原输入。</translation>
+    </message>
+    <message>
+        <source>&amp;Run reconstruction</source>
+        <translation>开始重构（&amp;R）</translation>
+    </message>
+    <message>
+        <source>MODWT run log</source>
+        <translation>MODWT 运行日志</translation>
+    </message>
+    <message>
+        <source>Please select an input 3D seismic volume.</source>
+        <translation>请选择输入三维地震体。</translation>
+    </message>
+    <message>
+        <source>Cannot open the selected input volume.</source>
+        <translation>无法打开所选输入体。</translation>
+    </message>
+    <message>
+        <source>The selected object is not a 3D seismic volume.</source>
+        <translation>所选对象不是三维地震体。</translation>
+    </message>
+    <message>
+        <source>Decomposition level must be between 1 and 8.</source>
+        <translation>分解级数须在 1 到 8 之间。</translation>
+    </message>
+    <message>
+        <source>Select at least one band to reconstruct.</source>
+        <translation>请至少选择一个要重构的分量。</translation>
+    </message>
+    <message>
+        <source>Starting MODWT reconstruction, level=%1</source>
+        <translation>开始 MODWT 重构，级数=%1</translation>
+    </message>
+    <message>
+        <source>Cannot create output: %1</source>
+        <translation>无法创建输出体：%1</translation>
+    </message>
+    <message>
+        <source>Failed on band: %1</source>
+        <translation>分量处理失败：%1</translation>
+    </message>
+    <message>
+        <source>Completed: %1</source>
+        <translation>已完成：%1</translation>
+    </message>
+    <message>
+        <source>Energy report: %1</source>
+        <translation>能量报告：%1</translation>
+    </message>
+    <message>
+        <source>MODWT reconstruction completed. %1 volumes written.</source>
+        <translation>MODWT 重构完成，已写出 %1 个体。</translation>
+    </message>
+    <message>
+        <source>MODWT reconstruction finished with errors. See the run log.</source>
+        <translation>MODWT 重构结束时出现错误，请查看运行日志。</translation>
+    </message>
+</context>
+<context>
+    <name>uiGeoDevKitONNXDlg</name>
+    <message>
+        <source>Sihe U-Net ONNX Inference</source>
+        <translation>寺河 U-Net ONNX 推理</translation>
+    </message>
+    <message>
+        <source>C++ ONNX Runtime pipeline - placeholder weights unless replaced</source>
+        <translation>C++ ONNX Runtime 推理链路——未替换权重时为占位模型</translation>
+    </message>
+    <message>
+        <source>Input 3D seismic volume</source>
+        <translation>输入三维地震体</translation>
+    </message>
+    <message>
+        <source>Time slice (first 49920 traces)</source>
+        <translation>时间切片（前 49920 道）</translation>
+    </message>
+    <message>
+        <source>Time sample index</source>
+        <translation>时间采样索引</translation>
+    </message>
+    <message>
+        <source>ONNX model</source>
+        <translation>ONNX 模型</translation>
+    </message>
+    <message>
+        <source>Probability threshold</source>
+        <translation>概率阈值</translation>
+    </message>
+    <message>
+        <source>Probability output (ASCII)</source>
+        <translation>概率输出（ASCII）</translation>
+    </message>
+    <message>
+        <source>Output is a 208x240 'line' probability grid: row-major ASCII floats.</source>
+        <translation>输出为 208×240 的 line 类概率网格：按行优先排列的 ASCII 浮点数。</translation>
+    </message>
+    <message>
+        <source>&amp;Run ONNX inference</source>
+        <translation>运行 ONNX 推理(&amp;R)</translation>
+    </message>
+    <message>
+        <source>Please select an input 3D seismic volume.</source>
+        <translation>请选择输入三维地震体。</translation>
+    </message>
+    <message>
+        <source>Cannot open input volume.</source>
+        <translation>无法打开输入体。</translation>
+    </message>
+    <message>
+        <source>The selected object is not a 3D seismic volume.</source>
+        <translation>所选对象不是三维地震体。</translation>
+    </message>
+    <message>
+        <source>Cannot load ONNX model:
+%1</source>
+        <translation>无法加载 ONNX 模型：
+%1</translation>
+    </message>
+    <message>
+        <source>ONNX session loaded: %1</source>
+        <translation>ONNX 会话已加载：%1</translation>
+    </message>
+    <message>
+        <source>Cannot prepare seismic reader.</source>
+        <translation>无法准备地震读取器。</translation>
+    </message>
+    <message>
+        <source>Not enough traces for a 208x240 patch (read %1).</source>
+        <translation>道数不足，无法组成 208×240 区块（读取到 %1 道）。</translation>
+    </message>
+    <message>
+        <source>Input patch: 208x240, sample=%1, amplitude range %2..%3</source>
+        <translation>输入区块：208×240，采样=%1，振幅范围 %2..%3</translation>
+    </message>
+    <message>
+        <source>ONNX inference failed:
+%1</source>
+        <translation>ONNX 推理失败：
+%1</translation>
+    </message>
+    <message>
+        <source>ONNX inference completed.</source>
+        <translation>ONNX 推理完成。</translation>
+    </message>
+    <message>
+        <source>Cannot open output file: %1</source>
+        <translation>无法打开输出文件：%1</translation>
+    </message>
+    <message>
+        <source>Line probability: min=%1 max=%2 mean=%3, above threshold=%4</source>
+        <translation>line 类概率：最小=%1 最大=%2 平均=%3，超过阈值=%4</translation>
+    </message>
+    <message>
+        <source>Output: %1</source>
+        <translation>输出：%1</translation>
+    </message>
+    <message>
+        <source>ONNX inference completed. %1 pixels above threshold.</source>
+        <translation>ONNX 推理完成，%1 个像元超过阈值。</translation>
     </message>
 </context>
 </TS>

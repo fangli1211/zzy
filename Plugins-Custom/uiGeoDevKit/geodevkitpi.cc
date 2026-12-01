@@ -34,6 +34,8 @@ ________________________________________________________________________
 #include "uigeodevkitbuildfault.h"
 #include "uigeodevkitsectiondxf.h"
 #include "uigeodevkitdwt.h"
+#include "uigeodevkitmodwt.h"
+#include "uigeodevkitonnx.h"
 #include "uigeodevkitml.h"
 #include "uigeodevkitmdi.h"
 
@@ -96,6 +98,8 @@ private:
     void		showBuildFaultDlg(CallBacker*);
     void		showSectionDXFDlg(CallBacker*);
     void		showDWTDlg(CallBacker*);
+    void		showMODWTDlg(CallBacker*);
+    void		showONNXDlg(CallBacker*);
     void		showMLDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
@@ -144,6 +148,12 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("3D Volume DWT Decomposition..."),
 		mCB(this,uiGeoDevKitMgr,showDWTDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("3D Volume MODWT Reconstruction (Sihe)..."),
+		mCB(this,uiGeoDevKitMgr,showMODWTDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("Sihe U-Net ONNX Inference..."),
+		mCB(this,uiGeoDevKitMgr,showONNXDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("About This Toolkit..."),
 		mCB(this,uiGeoDevKitMgr,showAbout) ) );
@@ -274,6 +284,20 @@ void uiGeoDevKitMgr::showSectionDXFDlg( CallBacker* )
 void uiGeoDevKitMgr::showDWTDlg( CallBacker* )
 {
     uiGeoDevKitDWTDlg dlg( &appl() );
+    dlg.go();
+}
+
+
+void uiGeoDevKitMgr::showMODWTDlg( CallBacker* )
+{
+    uiGeoDevKitMODWTDlg dlg( &appl() );
+    dlg.go();
+}
+
+
+void uiGeoDevKitMgr::showONNXDlg( CallBacker* )
+{
+    uiGeoDevKitONNXDlg dlg( &appl() );
     dlg.go();
 }
 

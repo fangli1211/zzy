@@ -27,6 +27,10 @@ set( OD_MODULE_SOURCES
     uigeodevkitbuildfault.cc
     uigeodevkitsectiondxf.cc
     geodevkitdwt.cc
+    geodevkitmodwt.cc
+    uigeodevkitmodwt.cc
+    geodevkitonnx.cc
+    uigeodevkitonnx.cc
     uigeodevkitdwt.cc
     uigeodevkitml.cc
     uigeodevkitmdi.cc
@@ -42,6 +46,10 @@ set( OD_MODULE_INCFILES
     uigeodevkitbuildfault.h
     uigeodevkitsectiondxf.h
     geodevkitdwt.h
+    geodevkitmodwt.h
+    uigeodevkitmodwt.h
+    geodevkitonnx.h
+    uigeodevkitonnx.h
     uigeodevkitdwt.h
     uigeodevkitml.h
     uigeodevkitmdi.h
@@ -94,3 +102,39 @@ endif()
 if ( MSVC )
     target_compile_options( uiGeoDevKit PRIVATE /utf-8 )
 endif()
+
+#-----------------------------------------------------------------------
+# ONNX Runtime (native C++ inference). Only the win-x64 slice of the NuGet
+# package is vendored (headers + import lib + 2 DLLs, ~21 MB); other
+# platforms and the 176 MB archives are excluded by third_party/.gitignore.
+# If any of these files is missing, run third_party/download_ort.py and
+# re-extract to third_party/ort/ before configuring.
+#-----------------------------------------------------------------------
+set( GEODEVKIT_ORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ort" )
+set( GEODEVKIT_ORT_REQUIRED
+    "${GEODEVKIT_ORT_ROOT}/build/native/include/onnxruntime_cxx_api.h"
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime.lib"
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime.dll"
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime_providers_shared.dll" )
+foreach( ort_file IN LISTS GEODEVKIT_ORT_REQUIRED )
+    if ( NOT EXISTS "${ort_file}" )
+        message( FATAL_ERROR
+            "ONNX Runtime file missing: ${ort_file}\n"
+            "Run third_party/download_ort.py to fetch the NuGet package and "
+            "extract it into third_party/ort/, then reconfigure." )
+    endif()
+endforeach()
+
+target_include_directories( uiGeoDevKit PRIVATE
+    "${GEODEVKIT_ORT_ROOT}/build/native/include" )
+target_link_libraries( uiGeoDevKit
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime.lib" )
+
+install( FILES
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime.dll"
+    "${GEODEVKIT_ORT_ROOT}/runtimes/win-x64/native/onnxruntime_providers_shared.dll"
+    DESTINATION "bin/win64/Release" )
+
+install( FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_placeholder.onnx"
+    DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models" )

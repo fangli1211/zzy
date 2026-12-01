@@ -1,0 +1,35 @@
+# ONNX Runtime 原生包裁剪策略：
+# 只保留 win-x64 编译与运行必需文件，其余平台二进制与压缩包不入库。
+# 需要完整包时运行 third_party/download_ort.py 重新获取并解压。
+
+# 默认排除一切，下面逐项放行（gitignore 就近规则：本文件优先于父级）。
+*
+
+# 本规则文件自身
+!.gitignore
+
+# 许可证与说明（合规必需）
+!LICENSE
+!ThirdPartyNotices.txt
+!README.md
+
+# C++ 头文件（编译必需，1.2 MB）
+!build/
+build/*
+!build/native/
+build/native/*
+!build/native/include/
+build/native/include/*
+!build/native/include/*.h
+
+# win-x64 链接库与运行时 DLL（链接/运行必需，约 20 MB）
+!runtimes/
+runtimes/*
+!runtimes/win-x64/
+runtimes/win-x64/*
+!runtimes/win-x64/native/
+runtimes/win-x64/native/*
+!runtimes/win-x64/native/onnxruntime.lib
+!runtimes/win-x64/native/onnxruntime_providers_shared.lib
+!runtimes/win-x64/native/onnxruntime.dll
+!runtimes/win-x64/native/onnxruntime_providers_shared.dll
