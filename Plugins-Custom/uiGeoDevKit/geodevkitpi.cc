@@ -386,7 +386,7 @@ mDefODInitPlugin(uiGeoDevKit)
     // 自动化验收用：OD_GEODEVKIT_WORKBENCH=1 时启动后自动弹出工作台。
     // 默认不设置则完全不影响 OpendTect 原有界面。
     const QByteArray wbstart = qgetenv("OD_GEODEVKIT_WORKBENCH");
-    if ( wbstart=="1" || wbstart=="demo" )
+    if ( wbstart=="1" || wbstart=="demo" || wbstart=="real" )
 	QTimer::singleShot( 1800, [](){
 	    uiGeoDevKitWorkbenchDlg::showWorkbench(); } );
 

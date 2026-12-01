@@ -92,6 +92,7 @@ private:
     void		pickVolume();
     void		loadVolume();
     void		loadDemo();
+    void		loadRealSiheData();
     void		loadSegyHint();
     void		updateDataMeta();
 
@@ -136,6 +137,7 @@ private:
     void		saveImage();
     void		saveModel();
     void		saveMetrics();
+    void		writeRealReport();
     void		showEnvironment();
     void		logMsg( const QString& msg );
     void		setStatus( const QString& msg );
@@ -174,6 +176,7 @@ private:
     std::vector<float>	attr_;
     std::vector<float>	prob_;
     std::vector<float>	truth_;
+    std::vector<float>	realtraces_;   // 真实 SEG-Y 道：每点一条完整道
     int			gridw_		= 240;
     int			gridh_		= 208;
     int			nsamp_		= 0;

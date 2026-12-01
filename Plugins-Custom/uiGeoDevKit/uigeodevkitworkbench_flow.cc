@@ -490,14 +490,22 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
     }
     else
     {
+	const bool usereal = (int)realtraces_.size() >= want*ns;
 	for ( int y=0; y<gridh_; y++ )
 	    for ( int x=0; x<gridw_; x++ )
 	    {
-		for ( int s=0; s<ns; s++ )
-		    sig[s] = float( 100.*std::sin(s*0.05+x*0.11)*std::cos(y*0.07)
-				  + 30.*std::sin((x+y+s)*0.03) + (x*13+y*7)%17 );
+		const int k = y*gridw_+x;
+		if ( usereal )
+		{
+		    const float* trc = &realtraces_[(size_t)k*ns];
+		    for ( int s=0; s<ns; s++ ) sig[s] = trc[s];
+		}
+		else
+		    for ( int s=0; s<ns; s++ )
+			sig[s] = float( 100.*std::sin(s*0.05+x*0.11)*std::cos(y*0.07)
+				      + 30.*std::sin((x+y+s)*0.03) + (x*13+y*7)%17 );
 		if ( eng.decompose(sig.data(),ns,level) && eng.reconstruct(mask,out.data(),ns) )
-		    proc_[y*gridw_+x] = out[ std::min(sampleidx_,ns-1) ];
+		    proc_[k] = out[ std::min(sampleidx_,ns-1) ];
 	    }
     }
     datasource_ = QStringLiteral("processed");
@@ -567,7 +575,10 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
 	return;
     }
     const int ph=208, pw=240, npix=ph*pw;
-    const std::vector<float>& src = !proc_.empty() ? proc_ : orig_;
+    // 优先用导入的沿层属性图，与老版 /api/infer 的输入语义一致；
+    // 未导入时退回小波重构体 / 原始体网格。
+    const std::vector<float>& src = !attr_.empty() ? attr_
+				  : (!proc_.empty() ? proc_ : orig_);
     std::vector<float> img( npix, 0.f );
     for ( int y=0; y<ph; y++ )
 	for ( int x=0; x<pw; x++ )
@@ -601,8 +612,10 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex(3); renderGrid();
-    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；当前为占位权重，"
-			   "替换 models/sihe_unet_placeholder.onnx 即为真实模型。") );
+    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；"
+			   "当前为占位权重，替换 models/sihe_unet_placeholder.onnx 即为真实模型。")
+	    .arg( !attr_.empty() ? QStringLiteral("导入的沿层属性图")
+				: QStringLiteral("小波重构体网格") ) );
     setStatus( QStringLiteral("U-Net 推理完成") );
 }
 

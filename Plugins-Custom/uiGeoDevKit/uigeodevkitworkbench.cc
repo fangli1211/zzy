@@ -28,6 +28,10 @@ ________________________________________________________________________
 #include <QDirIterator>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTextStream>
 #include <QColor>
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
@@ -58,6 +62,7 @@ ________________________________________________________________________
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 
@@ -119,6 +124,17 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 	viewtabs_->setCurrentIndex( 3 );
 	renderGrid();
 	setStatus( QStringLiteral("演示流程执行完毕") );
+    }
+    // 真实数据验收：OD_GEODEVKIT_WORKBENCH=real 时直接吃 E:\矿大项目\软件test
+    // 的 SEG-Y / 属性图 / 标签，跑一遍完整流程并把指标落盘，便于与老版对比。
+    else if ( qgetenv("OD_GEODEVKIT_WORKBENCH")=="real" )
+    {
+	loadRealSiheData();
+	runAll();
+	viewtabs_->setCurrentIndex( 3 );
+	renderGrid();
+	setStatus( QStringLiteral("真实数据完整流程执行完毕") );
+	writeRealReport();
     }
 }
 
@@ -515,6 +531,119 @@ void uiGeoDevKitWorkbenchDlg::loadDemo()
     logMsg( QStringLiteral("已生成合成体演示数据：%1×%2 网格，%3 采样。")
 	    .arg(gridw_).arg(gridh_).arg(nsamp_) );
     setStatus( QStringLiteral("合成体已载入") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::loadRealSiheData()
+{
+    const QString segy = QStringLiteral(
+	"E:/矿大项目/软件test/segy_SH_cyw9.10v2.segy" );
+    const QString attrfn = QStringLiteral(
+	"E:/矿大项目/软件test/属性9.19test/var.png" );
+    const QString truthfn = QStringLiteral(
+	"E:/矿大项目/软件test/标签9.12v2小区域实心/XL.png" );
+
+    gridw_ = 240; gridh_ = 208;
+    const int want = gridw_*gridh_;
+    const int ns = 101;
+    nsamp_ = ns; sampleidx_ = 50;
+    orig_.assign( want, 0.f );
+    proc_.assign( want, 0.f );
+    attr_.assign( want, 0.f );
+    prob_.assign( want, 0.f );
+    realtraces_.assign( (size_t)want*ns, 0.f );
+
+    QFile sf( segy );
+    if ( sf.open(QIODevice::ReadOnly) )
+    {
+	sf.seek( 3600 );
+	QByteArray hdr( 240, Qt::Uninitialized );
+	QByteArray trc( ns*4, Qt::Uninitialized );
+	int nread = 0;
+	for ( int k=0; k<want; k++ )
+	{
+	    if ( sf.read(hdr.data(),240)!=240 ||
+		 sf.read(trc.data(),ns*4)!=ns*4 ) break;
+	    const uchar* raw = (const uchar*)trc.constData();
+	    for ( int s=0; s<ns; s++ )
+	    {
+		const uchar* b = raw + 4*s;
+		const quint32 u = (quint32(b[0])<<24)
+				| (quint32(b[1])<<16)
+				| (quint32(b[2])<<8) | quint32(b[3]);
+		float v; std::memcpy( &v, &u, 4 );
+		realtraces_[(size_t)k*ns+s] = v;
+	    }
+	    orig_[k] = realtraces_[(size_t)k*ns+sampleidx_];
+	    nread++;
+	}
+	sf.close();
+	logMsg( QStringLiteral("真实 SEG-Y 已载入：%1 道 × %2 采样（IEEE float32 大端）。")
+		.arg(nread).arg(ns) );
+    }
+    else
+	logMsg( QStringLiteral("真实 SEG-Y 打开失败：%1").arg(segy) );
+
+    auto readgrid = []( const QString& fn, std::vector<float>& out ) -> bool
+    {
+	const QImage im( fn );
+	if ( im.isNull() ) return false;
+	const int w = im.width(), h = im.height();
+	out.assign( (size_t)w*h, 0.f );
+	for ( int y=0; y<h; y++ )
+	    for ( int x=0; x<w; x++ )
+		out[(size_t)y*w+x] = (float)qGray(im.pixel(x,y))/255.f;
+	return true;
+    };
+    if ( readgrid(attrfn,attr_) )
+	logMsg( QStringLiteral("真实沿层属性图已载入：%1×%2（var）。")
+		.arg(gridw_).arg(gridh_) );
+    hastruth_ = readgrid( truthfn, truth_ );
+    if ( hastruth_ )
+	logMsg( QStringLiteral("真实断层标签已载入：%1 个点。")
+		.arg((int)truth_.size()) );
+
+    datamin_ = *std::min_element( orig_.begin(), orig_.end() );
+    datamax_ = *std::max_element( orig_.begin(), orig_.end() );
+    hasprob_ = false;
+    curmid_.setUdf();
+    datasource_ = QStringLiteral("original");
+    if ( srccombo_ ) srccombo_->setCurrentIndex( 0 );
+    if ( samplespin_ )
+    { samplespin_->setRange( 0, ns-1 ); samplespin_->setValue( sampleidx_ ); }
+    updateDataMeta();
+    renderView();
+    setStatus( QStringLiteral("寺河真实数据已载入") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::writeRealReport()
+{
+    QJsonObject root;
+    root.insert( QStringLiteral("source"),
+	QStringLiteral("OpendTect uiGeoDevKit · 寺河真实数据完整流程") );
+    root.insert( QStringLiteral("grid"),
+	QStringLiteral("%1x%2").arg(gridw_).arg(gridh_) );
+    root.insert( QStringLiteral("samples"), nsamp_ );
+    root.insert( QStringLiteral("sample_index"), sampleidx_ );
+    root.insert( QStringLiteral("truth_points"), (int)truth_.size() );
+    QJsonObject m;
+    for ( auto it=metrics_.constBegin(); it!=metrics_.constEnd(); ++it )
+	m.insert( it.key(), it.value() );
+    root.insert( QStringLiteral("metrics"), m );
+    root.insert( QStringLiteral("log"),
+	logfld_ ? logfld_->toPlainText() : QString() );
+    const QString fn = QStringLiteral(
+	"E:/矿大项目/软件test/_benchmark/new_workbench.json" );
+    QFile f( fn );
+    if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	f.write( QJsonDocument(root).toJson(QJsonDocument::Indented) );
+	f.close();
+	logMsg( QStringLiteral("真实流程指标已写出：%1").arg(fn) );
+    }
+    else
+	logMsg( QStringLiteral("指标写出失败：%1").arg(fn) );
 }
 
 
