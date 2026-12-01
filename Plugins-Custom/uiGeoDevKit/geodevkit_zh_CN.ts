@@ -72,6 +72,10 @@
         <translation>三维地震体 MODWT 重构（寺河算法）...</translation>
     </message>
     <message>
+        <source>Multi-volume PCA Ranking...</source>
+        <translation>多体 PCA 分量判优...</translation>
+    </message>
+    <message>
         <source>Sihe U-Net ONNX Inference...</source>
         <translation>寺河 U-Net ONNX 推理...</translation>
     </message>
@@ -1389,6 +1393,104 @@ The real algorithm backend will be added in P3 after the client confirms:/n  D1 
     <message>
         <source>ONNX inference completed. %1 pixels above threshold.</source>
         <translation>ONNX 推理完成，%1 个像元超过阈值。</translation>
+    </message>
+</context>
+<context>
+    <name>uiGeoDevKitPCADlg</name>
+    <message>
+        <source>Multi-volume PCA ranking</source>
+        <translation>多体 PCA 分量判优</translation>
+    </message>
+    <message>
+        <source>Rank component volumes by principal-component variance share</source>
+        <translation>按主成分方差贡献率对分量体排序</translation>
+    </message>
+    <message>
+        <source>Component %1</source>
+        <translation>分量 %1</translation>
+    </message>
+    <message>
+        <source>Max samples</source>
+        <translation>最大样本数</translation>
+    </message>
+    <message>
+        <source>Trace stride</source>
+        <translation>道抽样步长</translation>
+    </message>
+    <message>
+        <source>Report file name</source>
+        <translation>报告文件名</translation>
+    </message>
+    <message>
+        <source>All input volumes must share the same geometry. Samples are taken evenly across traces up to the budget; variance shares rank the components without SVD.</source>
+        <translation>所有输入体必须具有相同的网格几何。样本在道间均匀抽取直至达到预算；方差贡献率可在无 SVD 的情况下对分量排序。</translation>
+    </message>
+    <message>
+        <source>&amp;Run PCA</source>
+        <translation>运行 PCA(&amp;R)</translation>
+    </message>
+    <message>
+        <source>PCA run log</source>
+        <translation>PCA 运行日志</translation>
+    </message>
+    <message>
+        <source>Component %1 is not a 3D volume.</source>
+        <translation>分量 %1 不是三维体。</translation>
+    </message>
+    <message>
+        <source>Select at least two component volumes.</source>
+        <translation>请至少选择两个分量体。</translation>
+    </message>
+    <message>
+        <source>Max samples must be &gt;=100 and stride &gt;=1.</source>
+        <translation>最大样本数须不小于 100，步长须不小于 1。</translation>
+    </message>
+    <message>
+        <source>Cannot open all component volumes.</source>
+        <translation>无法打开所有分量体。</translation>
+    </message>
+    <message>
+        <source>Component volumes have mismatched geometry; results may be unreliable.</source>
+        <translation>分量体几何不一致，结果可能不可靠。</translation>
+    </message>
+    <message>
+        <source>Collected %1 samples from %2 traces.</source>
+        <translation>从 %2 道中收集了 %1 个样本。</translation>
+    </message>
+    <message>
+        <source>PCA calculation failed. Need more samples than the number of components.</source>
+        <translation>PCA 计算失败，样本数须多于分量个数。</translation>
+    </message>
+    <message>
+        <source>Cannot write report: %1</source>
+        <translation>无法写入报告：%1</translation>
+    </message>
+    <message>
+        <source>Report: %1</source>
+        <translation>报告：%1</translation>
+    </message>
+    <message>
+        <source>PCA ranking completed. Report: %1</source>
+        <translation>PCA 判优完成。报告：%1</translation>
+    </message>
+</context>
+<context>
+    <name>uiGeoDevWaveletAttrib</name>
+    <message>
+        <source>MODWT Band (GeoDevKit)</source>
+        <translation>小波域分量（GeoDevKit）</translation>
+    </message>
+    <message>
+        <source>Wavelet basis</source>
+        <translation>小波基</translation>
+    </message>
+    <message>
+        <source>Decomposition levels</source>
+        <translation>分解级数</translation>
+    </message>
+    <message>
+        <source>Component (0=cA, 1..L=cD)</source>
+        <translation>分量（0=近似，1..L=细节）</translation>
     </message>
 </context>
 </TS>

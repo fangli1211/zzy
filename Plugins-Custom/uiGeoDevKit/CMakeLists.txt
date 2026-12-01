@@ -12,7 +12,8 @@
 #________________________________________________________________________
 
 set( OD_MODULE_DEPS uiODMain uiEarthModel EarthModel Geometry uiIo
-                    uiBase uiFlatView uiSeis uiTools Well Algo Seis )
+                    uiBase uiFlatView uiSeis uiTools Well Algo Seis
+                    AttributeEngine uiAttributes )
 set( OD_FOLDER "OD Custom Plugins" )
 set( OD_IS_PLUGIN yes )
 
@@ -29,6 +30,10 @@ set( OD_MODULE_SOURCES
     geodevkitdwt.cc
     geodevkitmodwt.cc
     uigeodevkitmodwt.cc
+    geodevkitpca.cc
+    uigeodevkitpca.cc
+    geodevkitattrib.cc
+    uigeodevkitattrib.cc
     geodevkitonnx.cc
     uigeodevkitonnx.cc
     uigeodevkitdwt.cc
@@ -48,6 +53,10 @@ set( OD_MODULE_INCFILES
     geodevkitdwt.h
     geodevkitmodwt.h
     uigeodevkitmodwt.h
+    geodevkitpca.h
+    uigeodevkitpca.h
+    geodevkitattrib.h
+    uigeodevkitattrib.h
     geodevkitonnx.h
     uigeodevkitonnx.h
     uigeodevkitdwt.h

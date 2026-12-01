@@ -35,6 +35,9 @@ ________________________________________________________________________
 #include "uigeodevkitsectiondxf.h"
 #include "uigeodevkitdwt.h"
 #include "uigeodevkitmodwt.h"
+#include "uigeodevkitattrib.h"
+#include "geodevkitattrib.h"
+#include "uigeodevkitpca.h"
 #include "uigeodevkitonnx.h"
 #include "uigeodevkitml.h"
 #include "uigeodevkitmdi.h"
@@ -99,6 +102,7 @@ private:
     void		showSectionDXFDlg(CallBacker*);
     void		showDWTDlg(CallBacker*);
     void		showMODWTDlg(CallBacker*);
+    void		showPCADlg(CallBacker*);
     void		showONNXDlg(CallBacker*);
     void		showMLDlg(CallBacker*);
     void		showAbout(CallBacker*);
@@ -151,6 +155,9 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("3D Volume MODWT Reconstruction (Sihe)..."),
 		mCB(this,uiGeoDevKitMgr,showMODWTDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("Multi-volume PCA Ranking..."),
+		mCB(this,uiGeoDevKitMgr,showPCADlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Sihe U-Net ONNX Inference..."),
 		mCB(this,uiGeoDevKitMgr,showONNXDlg) ) );
@@ -295,6 +302,13 @@ void uiGeoDevKitMgr::showMODWTDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showPCADlg( CallBacker* )
+{
+    uiGeoDevKitPCADlg dlg( &appl() );
+    dlg.go();
+}
+
+
 void uiGeoDevKitMgr::showONNXDlg( CallBacker* )
 {
     uiGeoDevKitONNXDlg dlg( &appl() );
@@ -348,6 +362,10 @@ mDefODInitPlugin(uiGeoDevKit)
     // 插件加载时不对主窗口做任何改动，原生平铺视窗行为完全不变。
     // 仅当显式设置 OD_GEODEVKIT_TABBED=1 时才在启动后自动新建一个标签视窗。
     GeoDevKitTabWin::maybeAutoStart();
+
+    // 注册小波域属性到属性引擎：计算侧 PF() + UI 侧 uiAF()
+    Attrib::GeoDevWaveletAttrib::initClass();
+    uiGeoDevWaveletAttrib::initClass();
 
     return nullptr; // nullptr 表示加载成功
 }
