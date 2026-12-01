@@ -1,0 +1,7 @@
+# Real Sihe U-Net weights are customer assets and are intentionally NOT
+# committed. Regenerate locally from Net-portable.mat via the tools in
+# E:\矿大项目\软件test\_benchmark\onnx_export (export_sihe_onnx.m +
+# build_real_onnx.py), then place sihe_unet_real.onnx here and in
+# inst/share/GeoDevKit/models/. Without it the plugin falls back to
+# sihe_unet_placeholder.onnx (random weights, full pipeline but low F1).
+sihe_unet_real.onnx

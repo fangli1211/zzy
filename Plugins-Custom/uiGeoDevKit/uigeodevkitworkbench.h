@@ -174,6 +174,7 @@ private:
     std::vector<float>	orig_;
     std::vector<float>	proc_;
     std::vector<float>	attr_;
+    bool		attrfromfile_	= false;  // attr_ came from an imported PNG
     std::vector<float>	prob_;
     std::vector<float>	truth_;
     std::vector<float>	realtraces_;   // 真实 SEG-Y 道：每点一条完整道

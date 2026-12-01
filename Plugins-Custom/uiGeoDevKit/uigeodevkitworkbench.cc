@@ -596,8 +596,11 @@ void uiGeoDevKitWorkbenchDlg::loadRealSiheData()
 	return true;
     };
     if ( readgrid(attrfn,attr_) )
+    {
+	attrfromfile_ = true;
 	logMsg( QStringLiteral("真实沿层属性图已载入：%1×%2（var）。")
 		.arg(gridw_).arg(gridh_) );
+    }
     hastruth_ = readgrid( truthfn, truth_ );
     if ( hastruth_ )
 	logMsg( QStringLiteral("真实断层标签已载入：%1 个点。")

@@ -521,6 +521,19 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
 void uiGeoDevKitWorkbenchDlg::runAttributes()
 {
     if ( orig_.empty() ) { QMessageBox::warning(this,QStringLiteral("沿层属性"),QStringLiteral("请先载入数据体。")); return; }
+    // An explicitly imported attribute map wins over a recomputation from the
+    // seismic volume; this keeps the pipeline aligned with the legacy app,
+    // which feeds the imported map straight into U-Net.
+    if ( attrfromfile_ && attr_.size()==(size_t)gridw_*gridh_ )
+    {
+	datasource_ = QStringLiteral("attribute");
+	if ( srccombo_ ) srccombo_->setCurrentIndex(2);
+	viewtabs_->setCurrentIndex(3); renderGrid();
+	logMsg( QStringLiteral("沿层属性：沿用已导入的属性图（%1×%2），不再用重构体重算。")
+		.arg(gridw_).arg(gridh_) );
+	setStatus( QStringLiteral("沿层属性（导入图）") );
+	return;
+    }
     int nodeidx=-1;
     for ( int i=0; i<nodes_.size(); i++ )
 	if ( nodes_[i].type==QStringLiteral("attributes") ) { nodeidx=i; break; }
@@ -553,6 +566,7 @@ void uiGeoDevKitWorkbenchDlg::runAttributes()
     datasource_ = QStringLiteral("attribute");
     if ( srccombo_ ) srccombo_->setCurrentIndex(2);
     viewtabs_->setCurrentIndex(3); renderGrid();
+    attrfromfile_ = false;
     logMsg( QStringLiteral("沿层属性完成：%1 · 输入=%2 · 时窗半宽=%3")
 	    .arg(kind).arg(useproc?QStringLiteral("重构体"):QStringLiteral("原始体")).arg(hw) );
     setStatus( QStringLiteral("沿层属性完成") );
@@ -562,9 +576,13 @@ void uiGeoDevKitWorkbenchDlg::runAttributes()
 void uiGeoDevKitWorkbenchDlg::runUnet()
 {
     if ( orig_.empty() ) { QMessageBox::warning(this,QStringLiteral("U-Net"),QStringLiteral("请先载入数据体。")); return; }
-    FilePath mdl( GetSoftwareDir(false) );
-    mdl.add( "share" ).add( "GeoDevKit" )
-       .add( "models" ).add( "sihe_unet_placeholder.onnx" );
+    FilePath mdlbase( GetSoftwareDir(false) );
+    mdlbase.add( "share" ).add( "GeoDevKit" ).add( "models" );
+    FilePath realmdl( mdlbase ), phmdl( mdlbase );
+    realmdl.add( "sihe_unet_real.onnx" );
+    phmdl.add( "sihe_unet_placeholder.onnx" );
+    const bool usereal = realmdl.exists();
+    const FilePath& mdl = usereal ? realmdl : phmdl;
     const QByteArray mfn = QString::fromUtf8(mdl.fullPath().buf()).toUtf8();
     GeoDevONNXSession sess;
     BufferString err;
@@ -577,6 +595,12 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     const int ph=208, pw=240, npix=ph*pw;
     // 优先用导入的沿层属性图，与老版 /api/infer 的输入语义一致；
     // 未导入时退回小波重构体 / 原始体网格。
+    const bool hasattr = !attr_.empty();
+    // The real Sihe network was trained on uint8-scale images (0..255); its
+    // zerocenter normalization is baked into the ONNX graph. attr_ is stored
+    // as 0..1, so restore that scale. Placeholder/demo data keeps the legacy
+    // min-max normalization into 0..1.
+    const bool uint8scale = usereal && hasattr;
     const std::vector<float>& src = !attr_.empty() ? attr_
 				  : (!proc_.empty() ? proc_ : orig_);
     std::vector<float> img( npix, 0.f );
@@ -585,12 +609,16 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
 	{
 	    const int sy = std::min(gridh_-1, y*gridh_/ph);
 	    const int sx = std::min(gridw_-1, x*gridw_/pw);
-	    img[(size_t)y*pw+x] = src[(size_t)sy*gridw_+sx];
+	    const float v = src[(size_t)sy*gridw_+sx];
+	    img[(size_t)y*pw+x] = uint8scale ? v*255.f : v;
 	}
-    float mn=img[0],mx=img[0];
-    for ( float v : img ) { mn=std::min(mn,v); mx=std::max(mx,v); }
-    const float sc = (mx-mn)>1e-6f ? 1.f/(mx-mn) : 0.f;
-    for ( float& v : img ) v = (v-mn)*sc;
+    if ( !uint8scale )
+    {
+	float mn=img[0],mx=img[0];
+	for ( float v : img ) { mn=std::min(mn,v); mx=std::max(mx,v); }
+	const float sc = (mx-mn)>1e-6f ? 1.f/(mx-mn) : 0.f;
+	for ( float& v : img ) v = (v-mn)*sc;
+    }
 
     std::vector<float> prob2( 2*npix, 0.f );
     if ( !sess.infer(img.data(),ph,pw,prob2.data(),(int)prob2.size(),err) )
@@ -612,10 +640,11 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex(3); renderGrid();
-    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；"
-			   "当前为占位权重，替换 models/sihe_unet_placeholder.onnx 即为真实模型。")
+    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；模型=%2。")
 	    .arg( !attr_.empty() ? QStringLiteral("导入的沿层属性图")
-				: QStringLiteral("小波重构体网格") ) );
+				: QStringLiteral("小波重构体网格") )
+	    .arg( usereal ? QStringLiteral("寺河真实权重 (sihe_unet_real.onnx)")
+			  : QStringLiteral("占位权重 (sihe_unet_placeholder.onnx)") ) );
     setStatus( QStringLiteral("U-Net 推理完成") );
 }
 
@@ -782,6 +811,7 @@ void uiGeoDevKitWorkbenchDlg::importAttributeImage()
 	for ( int x=0; x<im.width(); x++ )
 	    attr_[(size_t)y*im.width()+x] = qGray(im.pixel(x,y))/255.f;
     gridw_=im.width(); gridh_=im.height();
+    attrfromfile_ = true;
     datasource_=QStringLiteral("attribute");
     if ( srccombo_ ) srccombo_->setCurrentIndex(2);
     viewtabs_->setCurrentIndex(3); renderGrid();

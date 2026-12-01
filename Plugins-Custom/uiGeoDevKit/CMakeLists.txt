@@ -151,3 +151,11 @@ install( FILES
 install( FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_placeholder.onnx"
     DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models" )
+
+# The real Sihe weights are customer assets and are intentionally NOT
+# committed to the repository. If present locally, install them as well;
+# OPTIONAL keeps a clean checkout buildable.
+install( FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_real.onnx"
+    DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models"
+    OPTIONAL )

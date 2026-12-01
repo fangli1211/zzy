@@ -7,8 +7,10 @@ ________________________________________________________________________
 ________________________________________________________________________
 -*/
 
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "bufstring.h"
 
@@ -24,10 +26,15 @@ public:
     bool		infer( const float* input,int height,int width,
 			       float* prob2,int outsz,BufferString& errmsg ) const;
     bool		isReady() const { return session_.get(); }
+    const std::string&	modelInputName() const { return inputname_; }
+    const std::string&	modelOutputName() const { return outputname_; }
 
 private:
     std::unique_ptr<Ort::Env>	env_;
     std::unique_ptr<Ort::Session> session_;
+    std::string		inputname_;
+    std::string		outputname_;
+    std::vector<int64_t>	outshape_;
 };
 
 #endif

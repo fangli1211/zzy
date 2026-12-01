@@ -128,15 +128,22 @@ void uiGeoDevKitWorkbenchDlg::saveModel()
 	QStringLiteral("保存训练模型"), QStringLiteral("sihe_unet_model.onnx"),
 	QStringLiteral("ONNX (*.onnx)") );
     if ( fn.isEmpty() ) return;
-    FilePath src( GetSoftwareDir(false) );
-    src.add( "share" ).add( "GeoDevKit" )
-       .add( "models" ).add( "sihe_unet_placeholder.onnx" );
+    FilePath base( GetSoftwareDir(false) );
+    base.add( "share" ).add( "GeoDevKit" ).add( "models" );
+    FilePath real( base ), ph( base );
+    real.add( "sihe_unet_real.onnx" );
+    ph.add( "sihe_unet_placeholder.onnx" );
+    const bool usereal = QFileInfo(QString::fromUtf8(real.fullPath().buf())).exists();
+    const FilePath& src = usereal ? real : ph;
     if ( QFile::copy( QString::fromUtf8(src.fullPath().buf()), fn ) )
     {
-	logMsg( QStringLiteral("模型已保存（当前为占位 ONNX，训练权重到位后替换）：%1").arg(fn) );
+	logMsg( QStringLiteral("模型已保存（%1）：%2")
+		.arg( usereal ? QStringLiteral("寺河真实权重")
+			      : QStringLiteral("占位权重") ).arg(fn) );
 	QMessageBox::information( this, QStringLiteral("保存训练模型"),
-	    QStringLiteral("已导出当前 ONNX 模型。\n"
-			   "注意：当前为 208×240 → 2 类的占位权重，等待真实 Net.mat 转换后替换。") );
+	    QStringLiteral("已导出当前 ONNX 模型。\n模型：%1")
+		.arg( usereal ? QStringLiteral("寺河真实权重 (sihe_unet_real.onnx)")
+			      : QStringLiteral("占位权重 (sihe_unet_placeholder.onnx)") ) );
     }
     else
 	QMessageBox::warning( this, QStringLiteral("保存训练模型"),
@@ -172,10 +179,14 @@ void uiGeoDevKitWorkbenchDlg::showEnvironment()
     l->addWidget( new QLabel( QStringLiteral(
 	"内置小波算法、U-Net 模型和计算服务。选择本机 MATLAB 后即可运行训练脚本。") ) );
 
-    FilePath mdl( GetSoftwareDir(false) );
-    mdl.add( "share" ).add( "GeoDevKit" )
-       .add( "models" ).add( "sihe_unet_placeholder.onnx" );
-    const bool modelok = QFileInfo(QString::fromUtf8(mdl.fullPath().buf())).exists();
+    FilePath mdlbase( GetSoftwareDir(false) );
+    mdlbase.add( "share" ).add( "GeoDevKit" ).add( "models" );
+    FilePath realmdl( mdlbase ), phmdl( mdlbase );
+    realmdl.add( "sihe_unet_real.onnx" );
+    phmdl.add( "sihe_unet_placeholder.onnx" );
+    const bool hasreal = QFileInfo(QString::fromUtf8(realmdl.fullPath().buf())).exists();
+    const bool modelok = hasreal ||
+	    QFileInfo(QString::fromUtf8(phmdl.fullPath().buf())).exists();
     const QString matlab = QStringLiteral("E:/Program Files/MATLAB/R2022a/bin/matlab.exe");
 
     QPlainTextEdit* status = new QPlainTextEdit;
@@ -186,8 +197,9 @@ void uiGeoDevKitWorkbenchDlg::showEnvironment()
 	QStringList ls;
 	ls << QStringLiteral("小波核心函数（MODWT 4 基 / 选层重构）  ").append(
 	    QStringLiteral("已内置"));
-	ls << QStringLiteral("寺河 U-Net 模型（ONNX 占位）          ").append(
-	    modelok ? QStringLiteral("已内置") : QStringLiteral("缺失"));
+	ls << QStringLiteral("寺河 U-Net 模型（ONNX）               ").append(
+	    hasreal ? QStringLiteral("真实权重已加载")
+		    : (modelok ? QStringLiteral("占位权重") : QStringLiteral("缺失")));
 	ls << QStringLiteral("ONNX Runtime C++ 推理                 ").append(
 	    QStringLiteral("已链接"));
 	ls << QStringLiteral("本地计算服务（OpendTect 插件）        ").append(
@@ -230,7 +242,8 @@ void uiGeoDevKitWorkbenchDlg::showEnvironment()
 	QStringList r;
 	GeoDevONNXSession sess;
 	BufferString err;
-	const QByteArray mf = QString::fromUtf8(mdl.fullPath().buf()).toUtf8();
+	const QByteArray mf = QString::fromUtf8(
+		(hasreal ? realmdl : phmdl).fullPath().buf() ).toUtf8();
 	const bool unet = sess.load( mf.constData(), err ) && sess.isReady();
 	r << QStringLiteral("小波分解与重构 · %1").arg(QStringLiteral("通过"));
 	r << QStringLiteral("  MODWT 选层重构已在本机数值验证（误差 ≤ 4.8e-7）");

@@ -57,8 +57,11 @@ uiGeoDevKitONNXDlg::uiGeoDevKitONNXDlg( uiParent* p )
     slicefld_->attach( alignedBelow, dirfld_ );
 
     FilePath mdlpath( GetSoftwareDir(false) );
-    mdlpath.add( "share" ).add( "GeoDevKit" ).add( "models" )
-	   .add( "sihe_unet_placeholder.onnx" );
+    mdlpath.add( "share" ).add( "GeoDevKit" ).add( "models" );
+    FilePath realmdl( mdlpath ), phmdl( mdlpath );
+    realmdl.add( "sihe_unet_real.onnx" );
+    phmdl.add( "sihe_unet_placeholder.onnx" );
+    mdlpath = realmdl.exists() ? realmdl : phmdl;
     modelfld_ = new uiGenInput( this, tr("ONNX model"),
 				StringInpSpec(mdlpath.fullPath()) );
     modelfld_->attach( alignedBelow, slicefld_ );
