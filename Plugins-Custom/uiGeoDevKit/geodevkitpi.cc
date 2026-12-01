@@ -41,6 +41,7 @@ ________________________________________________________________________
 #include "uigeodevkitonnx.h"
 #include "uigeodevkitml.h"
 #include "uigeodevkitmdi.h"
+#include "uigeodevkitworkbench.h"
 
 #include "callback.h"
 #include "commondefs.h"
@@ -61,6 +62,8 @@ ________________________________________________________________________
 #include "uiodviewer2dmgr.h"
 #include "oddirs.h"
 #include "bufstringset.h"
+#include <QByteArray>
+#include <QTimer>
 #include "survgeom.h"
 #include "posgeomid.h"
 
@@ -105,6 +108,7 @@ private:
     void		showPCADlg(CallBacker*);
     void		showONNXDlg(CallBacker*);
     void		showMLDlg(CallBacker*);
+    void		showWorkbenchDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
     // 主窗口内标签页视窗（原生 3D 视窗 + Qt 原生标签栏）
@@ -125,6 +129,10 @@ void uiGeoDevKitMgr::dTectMenuChanged()
 {
     // 后续 P1/P2/P3 的向导动作统一加进这个子菜单，避免污染主菜单。
     uiMenu* mnu = new uiMenu( tr("Geological Interpretation Toolkit") );
+    mnu->insertAction( new uiAction(
+		tr("Seismic Interpretation Workbench (Sihe)..."),
+		mCB(this,uiGeoDevKitMgr,showWorkbenchDlg) ) );
+    mnu->insertSeparator();
     mnu->insertAction( new uiAction(
 		tr("Survey and Environment Check..."),
 		mCB(this,uiGeoDevKitMgr,showInfoDlg) ) );
@@ -323,6 +331,14 @@ void uiGeoDevKitMgr::showMLDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showWorkbenchDlg( CallBacker* )
+{
+    // 非模态工作台：与参考 EXE 的「地震解释工作台」对应，两个模块标签
+    // 共用同一份数据体，避免重复打开向导。
+    uiGeoDevKitWorkbenchDlg::showWorkbench();
+}
+
+
 void uiGeoDevKitMgr::showAbout( CallBacker* )
 {
     uiMSG().message( tr(
@@ -366,6 +382,13 @@ mDefODInitPlugin(uiGeoDevKit)
     // 注册小波域属性到属性引擎：计算侧 PF() + UI 侧 uiAF()
     Attrib::GeoDevWaveletAttrib::initClass();
     uiGeoDevWaveletAttrib::initClass();
+
+    // 自动化验收用：OD_GEODEVKIT_WORKBENCH=1 时启动后自动弹出工作台。
+    // 默认不设置则完全不影响 OpendTect 原有界面。
+    const QByteArray wbstart = qgetenv("OD_GEODEVKIT_WORKBENCH");
+    if ( wbstart=="1" || wbstart=="demo" )
+	QTimer::singleShot( 1800, [](){
+	    uiGeoDevKitWorkbenchDlg::showWorkbench(); } );
 
     return nullptr; // nullptr 表示加载成功
 }

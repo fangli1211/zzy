@@ -39,6 +39,9 @@ set( OD_MODULE_SOURCES
     uigeodevkitdwt.cc
     uigeodevkitml.cc
     uigeodevkitmdi.cc
+    uigeodevkitworkbench.cc
+    uigeodevkitworkbench_flow.cc
+    uigeodevkitworkbench_io.cc
 )
 
 set( OD_MODULE_INCFILES
@@ -62,6 +65,7 @@ set( OD_MODULE_INCFILES
     uigeodevkitdwt.h
     uigeodevkitml.h
     uigeodevkitmdi.h
+    uigeodevkitworkbench.h
 )
 
 set( OD_PLUGIN_ALO_EXEC ${OD_MAIN_EXEC} )

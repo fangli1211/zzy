@@ -4,6 +4,10 @@
 <context>
     <name>uiGeoDevKitMgr</name>
     <message>
+        <source>Seismic Interpretation Workbench (Sihe)...</source>
+        <translation>地震解释工作台（寺河）...</translation>
+    </message>
+    <message>
         <source>Geological Interpretation Toolkit</source>
         <translation>地质解释定制工具包</translation>
     </message>
