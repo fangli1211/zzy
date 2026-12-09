@@ -453,12 +453,15 @@ bool GeoDevFWIBridge::runMadagascar( int niter, BufferString& report,
 
     const QByteArray a1 = wrapper.toLocal8Bit();
     const QByteArray a2 = wd.toLocal8Bit();
+    const QByteArray cmd = QStringLiteral(
+	"rm -f shots.rsf* shotsraw.rsf* vupdates.rsf* grads.rsf* objs.rsf* "
+	"illums.rsf*; export GEODEVKIT_MAD_NITER=%1; "
+	"scons -f SConstruct.real > scons_run.log 2>&1; "
+	"cat scons_run.log; echo __GEODEVKIT_DONE__")
+	.arg(niter).toLocal8Bit();
     const char* args[] = {
 	"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", a1.constData(),
-	"-WorkDir", a2.constData(), "-Command",
-	"rm -f shots.rsf* vupdates.rsf* grads.rsf* objs.rsf* illums.rsf*; "
-	"scons -f SConstruct.real > scons_run.log 2>&1; "
-	"cat scons_run.log; echo __GEODEVKIT_DONE__" };
+	"-WorkDir", a2.constData(), "-Command", cmd.constData() };
     BufferString log;
     // scons' Cygwin children otherwise inherit the QProcess stdout pipe and
     // keep it open forever; redirecting to a file lets the wrapper exit.
@@ -522,7 +525,7 @@ void GeoDevFWIBridge::normalizeMadOutputs( int niter,
 		"iterations = %1\n"
 		"objective first = %2 (normalized)\n"
 		"objective final = %3 (normalized)\n"
-		"objective reduction = %4%%\n")
+		"objective reduction = %4%\n")
 		.arg(nobj).arg(first,0,'g',6).arg(last,0,'g',6)
 		.arg(red,0,'f',2);
 	}
