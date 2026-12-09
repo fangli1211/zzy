@@ -51,6 +51,7 @@ ________________________________________________________________________
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 
@@ -471,7 +472,7 @@ bool GeoDevFWIBridge::runMadagascar( int niter, BufferString& report,
 	return false;
     }
 
-    normalizeMadOutputs( report, err );
+    normalizeMadOutputs( niter, report, err );
 
     // Copy the VPL vector plots next to the report so the result directory
     // is self-contained even though Qt cannot preview VPL directly.
@@ -490,21 +491,53 @@ bool GeoDevFWIBridge::runMadagascar( int niter, BufferString& report,
 }
 
 
-void GeoDevFWIBridge::normalizeMadOutputs( BufferString& report,
+void GeoDevFWIBridge::normalizeMadOutputs( int niter,
+					    BufferString& report,
 					    BufferString& err )
 {
     err.setEmpty();
     const QString dir = fromLocal( outdir_.buf() );
     const QString wd = fromLocal( madworkdir_.buf() );
+
+    // sffwi2d writes the normalized objective (obj/obj1) as float32 to
+    // stdout; SCons redirects it into an inline "header + binary" objs.rsf.
+    // The payload is the last niter*4 bytes of that file.
+    QString objtxt;
+    const QString objsfile = wd + QStringLiteral("/objs.rsf");
+    QFile of( objsfile );
+    if ( of.open(QIODevice::ReadOnly) )
+    {
+	const QByteArray raw = of.readAll();
+	of.close();
+	const int navail = (int)(raw.size()/(int)sizeof(float));
+	const int nobj = std::min( niter, navail );
+	if ( nobj>0 )
+	{
+	    const char* tail = raw.constData()+raw.size()-nobj*(int)sizeof(float);
+	    float first = 0.f, last = 0.f;
+	    memcpy( &first, tail, sizeof(float) );
+	    memcpy( &last, tail+(nobj-1)*(int)sizeof(float), sizeof(float) );
+	    const double red = first>0.f ? 100.0*(1.0-(double)last/first) : 0.0;
+	    objtxt = QStringLiteral(
+		"iterations = %1\n"
+		"objective first = %2 (normalized)\n"
+		"objective final = %3 (normalized)\n"
+		"objective reduction = %4%%\n")
+		.arg(nobj).arg(first,0,'g',6).arg(last,0,'g',6)
+		.arg(red,0,'f',2);
+	}
+    }
+
     const QString txt = QStringLiteral(
 	"backend = Madagascar sffwi2d (CPU, Cygwin)\n"
 	"workdir = %1\n"
 	"status  = SCons flow completed (sfmodeling2d -> sffwi2d -> sfgrey)\n"
-	"figures = Fig/true_png.vpl, Fig/init_png.vpl, Fig/fwi_png.vpl (VPL)\n"
-	"note    = The bundled synthetic demo still reports obj=-nan for "
-	"sffwi2d; this backend verifies the Cygwin/Madagascar call chain. "
-	"Use the Python backend for a quantitative, converging inversion.\n")
-	.arg(wd);
+	"%2"
+	"figures = Fig/true_png.vpl, Fig/init_png.vpl (VPL)\n"
+	"note    = Objective values above are read back from objs.rsf. "
+	"VPL vector plots cannot be previewed by Qt; use the Python backend "
+	"for PNG figures and a depth-domain velocity cube.\n")
+	.arg(wd).arg(objtxt);
 
     QFile f( dir + QStringLiteral("/fwi_summary.txt") );
     if ( f.open(QIODevice::WriteOnly) )

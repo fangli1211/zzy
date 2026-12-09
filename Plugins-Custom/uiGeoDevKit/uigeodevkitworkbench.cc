@@ -7,6 +7,7 @@ ________________________________________________________________________
 
 #include "uigeodevkitworkbench.h"
 #include "uigeodevkitfomo.h"
+#include "uigeodevkitfwi.h"
 
 #include "uigeodevkitmod.h"
 
@@ -278,6 +279,10 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
     QPushButton* fwdbtn = new QPushButton( QStringLiteral("波场正演") );
     fwdbtn->setToolTip( QStringLiteral(
 	"Fomo.jl 2D 声波正演（Julia + CUDA），独立于本工作台的 DWT-U-Net 流程。" ) );
+    QPushButton* invbtn = new QPushButton( QStringLiteral("全波形反演") );
+    invbtn->setToolTip( QStringLiteral(
+	"FWI 速度建模：Python/numpy 伴随状态反演（默认）或 Madagascar sffwi2d。\n"
+	"产出速度模型对比图、收敛曲线与残差，可把速度体导入当前工区。" ) );
     runbtn_ = new QPushButton( QStringLiteral("运行完整流程") );
     runbtn_->setStyleSheet( QStringLiteral(
 	"background:#2f62bb;color:white;border-color:#2f62bb;" ) );
@@ -292,7 +297,7 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
 	"执行 modwt / semanticseg，脚本在 share/GeoDevKit/matlab 下。") );
     toolbar->addWidget( openflow ); toolbar->addWidget( opendata );
     toolbar->addWidget( savebtn ); toolbar->addWidget( viewbtn );
-    toolbar->addWidget( fwdbtn );
+    toolbar->addWidget( fwdbtn ); toolbar->addWidget( invbtn );
     toolbar->addStretch( 1 );
     toolbar->addWidget( new QLabel(QStringLiteral("计算后端")) );
     toolbar->addWidget( backendcombo_ );
@@ -306,6 +311,8 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
 	viewtabs_->setCurrentIndex( 0 ); renderView(); } );
     QObject::connect( fwdbtn, &QPushButton::clicked, this, [](){
 	uiGeoDevKitFomoDlg::showDlg(); } );
+    QObject::connect( invbtn, &QPushButton::clicked, this, [](){
+	uiGeoDevKitFWIDlg::showDlg(); } );
 
     QMenu* savemenu = new QMenu( savebtn );
     QAction* a1 = savemenu->addAction( QStringLiteral("保存流程配置…") );

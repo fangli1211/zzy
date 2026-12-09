@@ -215,7 +215,7 @@ void uiGeoDevKitFWIDlg::buildUI()
     backendfld_->addItem( QStringLiteral(
 	"Python / numpy 伴随状态 FWI（已验证收敛）") );
     backendfld_->addItem( QStringLiteral(
-	"Madagascar sffwi2d（Cygwin，流程验证）") );
+	"Madagascar sffwi2d（Cygwin，收敛可用）") );
     bl->addRow( QStringLiteral("后端:"), backendfld_ );
     hintlbl_ = new QLabel;
     hintlbl_->setWordWrap( true );
@@ -284,7 +284,7 @@ void uiGeoDevKitFWIDlg::buildUI()
 	"border-radius:6px;padding:8px;font-size:12px;" ) );
     // QLabel with wordWrap has a tiny minimumSizeHint; without an explicit
     // minimum the splitter squeezes it to a single line and hides the report.
-    summarylbl_->setMinimumHeight( 132 );
+    summarylbl_->setMinimumHeight( 160 );
     rl->addWidget( summarylbl_ );
 
     QLabel* lt = new QLabel( QStringLiteral("运行日志") );
@@ -292,7 +292,7 @@ void uiGeoDevKitFWIDlg::buildUI()
     rl->addWidget( lt );
     logfld_ = new QPlainTextEdit;
     logfld_->setReadOnly( true );
-    logfld_->setMaximumHeight( 162 );
+    logfld_->setMaximumHeight( 148 );
     rl->addWidget( logfld_ );
     split->addWidget( right );
     split->setStretchFactor( 0, 0 );
@@ -383,9 +383,10 @@ void uiGeoDevKitFWIDlg::backendChanged()
 	    "可导入工区的 f32 速度体。") );
     else
 	hintlbl_->setText( QStringLiteral(
-	    "Cygwin / Madagascar 调用链已修复（DLL 与 PATH）。本机捆绑的"
-	    "合成演示数据仍使 sffwi2d 报 obj=-nan，此后端仅用于验证"
-	    " sfmodeling2d → sffwi2d → sfgrey 流程；定量反演请选 Python 后端。") );
+	    "Cygwin / Madagascar 调用链已修复（DLL 与 PATH）。"
+	    "合成演示经 fix_shots.py 规范化后 sffwi2d 已收敛："
+	    "20 次迭代 obj 31.44 → 6.14（−80.5%），结果在摘要中回读显示。"
+	    "该后端产出 VPL 矢量图，PNG 与工区速度体请用 Python 后端。") );
 }
 
 

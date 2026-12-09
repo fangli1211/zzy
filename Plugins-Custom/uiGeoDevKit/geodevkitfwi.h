@@ -101,7 +101,7 @@ private:
 				   BufferString& err, const Progress& );
     bool		runMadagascar( int niter, BufferString& report,
 				       BufferString& err, const Progress& );
-    void		normalizeMadOutputs( BufferString& report,
+    void		normalizeMadOutputs( int niter, BufferString& report,
 					     BufferString& err );
 
     Backend		backend_	= Python;
