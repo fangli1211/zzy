@@ -19,10 +19,12 @@ ________________________________________________________________________
    Backend 1  Madagascar sffwi2d (CPU, Cygwin)
               powershell -File run-madagascar.ps1 -WorkDir <madworkdir>
                          -Command "scons -f SConstruct.real"
-              produces RSF cubes + Fig/*.vpl; this bridge additionally
-              derives fwi_misfit.png / fwi_velocity_comparison.png from
-              the RSF data and writes the same fwi_final_vp.f32 + meta so
-              the result can be imported into the current survey.
+              produces RSF cubes + Fig/*.vpl; this bridge runs
+              fix_mad_outputs.py to derive the same PNG figures, meta and
+              fwi_final_vp.f32 as backend 0, so both backends can preview
+              results and import a depth-domain cube into the survey.
+              The demo RSF data and SConstruct use relative paths, are
+              installed with the plugin and synced into the work dir.
 
  Result exchange is plain files in a temp directory, so every step stays
  auditable and can be replayed without OpendTect.
@@ -30,6 +32,8 @@ ________________________________________________________________________
 -*/
 
 #include "bufstring.h"
+
+#include <QString>
 
 #include <functional>
 #include <string>
@@ -101,6 +105,7 @@ private:
 				   BufferString& err, const Progress& );
     bool		runMadagascar( int niter, BufferString& report,
 				       BufferString& err, const Progress& );
+    void		syncMadDemoFiles( const QString& workdir ) const;
     void		normalizeMadOutputs( int niter, BufferString& report,
 					     BufferString& err );
 

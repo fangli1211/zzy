@@ -1,0 +1,42 @@
+import os
+from rsf.proj import *
+
+# Iteration count is driven by the OpendTect wizard; 20 for standalone runs.
+NITER = int(os.environ.get('GEODEVKIT_MAD_NITER', '20'))
+
+# Portable synthetic 2D FWI demo (CPU, sffwi2d).
+# true.rsf / init.rsf: 80 x 100, dz=dx=10 m, sidecar *.rsf@ in the same dir.
+#   true = two-layer background + low-velocity anomaly
+#   init = two-layer background only (wrong starting model)
+# Flow: sfmodeling2d -> fix_shots.py -> sffwi2d -> RSF cubes / VPL figures.
+# All RSF "in=" paths are relative, so the directory can be copied anywhere.
+
+# ---- observed shots from the TRUE model ---------------------------------
+# Sources/receivers must sit BELOW the absorbing boundary. szbeg=2/gzbeg=2
+# used to fall inside the sponge and produced a zero-amplitude shot.
+Flow('shotsraw', 'true', '''
+     sfmodeling2d csdgather=n fm=5 amp=1 dt=0.0015 ns=3 ng=80 nt=650
+     sxbeg=10 szbeg=14 jsx=35 jsz=0 gxbeg=2 gzbeg=14 jgx=1 jgz=0
+     ''')
+# sfmodeling2d writes the cube inline and leaves stale "n1=80 n2=100
+# in=true.rsf@" lines in the header. Normalize to a standard sidecar RSF,
+# otherwise sffwi2d reads the wrong shape/data and the objective becomes NaN.
+Flow('shots', 'shotsraw', 'python3 ./fix_shots.py')
+
+# ---- FWI: update velocity from the initial model ------------------------
+Flow('vupdates grads objs illums', 'init shots', '''
+     sffwi2d shots=${SOURCES[1]} grads=${TARGETS[1]} objs=${TARGETS[2]}
+     illums=${TARGETS[3]} niter=%d precon=n rbell=2 verb=y
+     ''' % NITER)
+
+# ---- VPL figures --------------------------------------------------------
+Result('true_png', 'true', 'sfgrey color=j allpos=y title="True velocity" '
+       'scalebar=y barlabel=V barunit="m/s"')
+Result('init_png', 'init', 'sfgrey color=j allpos=y title="Initial velocity" '
+       'scalebar=y barlabel=V barunit="m/s"')
+# vupdates.rsf / objs.rsf are "header + inline data" files written to stdout
+# by sffwi2d. sfwindow/sfgraph on them wait forever for stdin and stall the
+# SCons flow. The plugin's fix_mad_outputs.py derives PNG + f32 from their
+# tail bytes instead; those two Result targets are intentionally omitted.
+
+End()

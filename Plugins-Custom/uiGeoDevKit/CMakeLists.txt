@@ -219,4 +219,5 @@ install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/julia/"
 #-----------------------------------------------------------------------
 install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/fwi/"
          DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/fwi"
-         FILES_MATCHING PATTERN "*.py" PATTERN "*.ps1" )
+         FILES_MATCHING PATTERN "*.py" PATTERN "*.ps1"
+                        PATTERN "*.rsf*" PATTERN "SConstruct.real" )

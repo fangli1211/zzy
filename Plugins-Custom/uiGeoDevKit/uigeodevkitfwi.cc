@@ -351,8 +351,12 @@ void uiGeoDevKitFWIDlg::restoreSettings()
 				     defaultScriptDir()).toString() );
     wrapperfld_->setText( s.value(QStringLiteral("fwiWrapper"),
 				   defaultWrapper()).toString() );
-    madworkdirfld_->setText( s.value(QStringLiteral("fwiMadWorkDir"),
-				      defaultMadWorkDir()).toString() );
+    const QByteArray madenv = qgetenv( "OD_GEODEVKIT_MAD_WORKDIR" );
+    if ( !madenv.isEmpty() )
+	madworkdirfld_->setText( QString::fromLocal8Bit(madenv.constData()) );
+    else
+	madworkdirfld_->setText( s.value(QStringLiteral("fwiMadWorkDir"),
+					  defaultMadWorkDir()).toString() );
 }
 
 
@@ -383,10 +387,10 @@ void uiGeoDevKitFWIDlg::backendChanged()
 	    "可导入工区的 f32 速度体。") );
     else
 	hintlbl_->setText( QStringLiteral(
-	    "Cygwin / Madagascar 调用链已修复（DLL 与 PATH）。"
-	    "合成演示经 fix_shots.py 规范化后 sffwi2d 已收敛："
-	    "20 次迭代 obj 31.44 → 6.14（−80.5%），结果在摘要中回读显示。"
-	    "该后端产出 VPL 矢量图，PNG 与工区速度体请用 Python 后端。") );
+	    "Cygwin / Madagascar 调用链已修复，演示数据随插件安装并自动同步到"
+	    "工作目录，不再写死 E:\\fwi_demo。sffwi2d 收敛后由 fix_mad_outputs.py "
+	    "派生速度对比/Misfit 两张 PNG 与 fwi_final_vp.f32，"
+	    "和 Python 后端一样可预览、可导入工区。") );
 }
 
 
@@ -542,8 +546,8 @@ void uiGeoDevKitFWIDlg::loadResults()
 	scene_->clear();
 	pixitem_ = nullptr;
 	summarylbl_->setText( summarylbl_->text() +
-	    QStringLiteral("<br><i>该后端产出 VPL 矢量图，Qt 无法直接预览；"
-			   "请在结果目录中查看。</i>") );
+	    QStringLiteral("<br><i>结果目录没有 PNG 成果图，"
+			   "请查看运行日志中的 postprocess 诊断。</i>") );
     }
 }
 

@@ -8,8 +8,9 @@ ________________________________________________________________________
                           -Command "scons -f SConstruct.real"
 
  两者都是外部进程 + 纯文本文件交换，插件不链接 numpy / Madagascar /
- Cygwin。Python 后端产出可直接预览的 PNG 与 f32 速度体；Madagascar
- 后端产出 RSF/VPL，桥接把流程状态整理成同一份 fwi_summary.txt。
+ Cygwin。两个后端都产出可直接预览的 PNG 与可导入工区的 f32 速度体：
+ Python 后端由 fwi_demo.py 生成；Madagascar 后端由 fix_mad_outputs.py
+ 从 vupdates.rsf / objs.rsf 尾部派生，流程状态整理成 fwi_summary.txt。
 
  importToSurvey() 复用雷达直写器的 CBVS API，把 fwi_final_vp.f32 写成
  当前工区的深度域速度体，使反演结果真正在 OpendTect 里可用。
@@ -167,11 +168,43 @@ std::string GeoDevFWIBridge::defaultWrapper()
 
 std::string GeoDevFWIBridge::defaultMadWorkDir()
 {
-    const char* cands[] = { "E:/fwi_demo", "D:/fwi_demo", nullptr };
+    const QByteArray env = qgetenv( "OD_GEODEVKIT_MAD_WORKDIR" );
+    if ( !env.isEmpty() )
+	return std::string( QString::fromLocal8Bit(env.constData())
+			    .toLocal8Bit().constData() );
+
+    // RSF/Cygwin mangles sidecar paths under deep %APPDATA% directories
+    // (it wrote in="/var/tmp/OpendTect/..." and lost the binary payload),
+    // so keep the work dir at a short drive-root path. runMadagascar()
+    // copies the installed demo files there; no machine-specific path.
+    const char* cands[] = { "E:/GeoDevKit_FWI_Madagascar",
+			    "C:/GeoDevKit_FWI_Madagascar", nullptr };
     for ( int i=0; cands[i]; i++ )
-	if ( QFileInfo(QString::fromLatin1(cands[i])).isDir() )
+    {
+	const QString root = QString::fromLatin1(cands[i]).left(3);
+	if ( QFileInfo(root).isDir() )
 	    return std::string( cands[i] );
-    return std::string( "E:/fwi_demo" );
+    }
+    return std::string( "C:/GeoDevKit_FWI_Madagascar" );
+}
+
+
+void GeoDevFWIBridge::syncMadDemoFiles( const QString& wd ) const
+{
+    QDir().mkpath( wd );
+    const QString src = fromLocal( scriptdir_.buf() );
+    static const char* files[] = { "SConstruct.real", "fix_shots.py",
+	"true.rsf", "true.rsf@", "init.rsf", "init.rsf@", nullptr };
+    for ( int i=0; files[i]; i++ )
+    {
+	const QString s = src + QStringLiteral("/") +
+			   QString::fromLatin1( files[i] );
+	const QString d = wd + QStringLiteral("/") +
+			   QString::fromLatin1( files[i] );
+	if ( !QFileInfo(s).isFile() ) continue;
+	if ( QFileInfo(d).isFile() ) QFile::remove( d );
+	QFile::copy( s, d ); // missing files are reported by runMadagascar()
+    }
 }
 
 
@@ -442,6 +475,14 @@ bool GeoDevFWIBridge::runMadagascar( int niter, BufferString& report,
     if ( wrapper.isEmpty() || !QFileInfo(wrapper).isFile() )
     { setErr(err,QStringLiteral("未找到 run-madagascar.ps1 包装脚本。"));
       return false; }
+    if ( !QFileInfo(fromLocal(scriptdir_.buf()) +
+		    QStringLiteral("/fix_mad_outputs.py")).isFile() )
+    { setErr(err,QStringLiteral("安装目录缺少 fix_mad_outputs.py，"
+		    "无法生成 PNG 与可导入速度体。")); return false; }
+
+    // Copy the installed, relative-path demo (RSF cubes + SConstruct +
+    // fix_shots.py) into the work dir so no machine-specific path is needed.
+    syncMadDemoFiles( wd );
     if ( !QFileInfo(wd + QStringLiteral("/SConstruct.real")).isFile() ||
 	 !QFileInfo(wd + QStringLiteral("/true.rsf")).isFile() ||
 	 !QFileInfo(wd + QStringLiteral("/init.rsf")).isFile() )
@@ -531,16 +572,70 @@ void GeoDevFWIBridge::normalizeMadOutputs( int niter,
 	}
     }
 
+    // Derive the same deliverables as the Python backend: PNG figures,
+    // meta and an importable f32 cube from the inline sffwi2d output.
+    // Run a fresh QProcess with waitForFinished() -- the exec() helper is
+    // tuned for long-running Cygwin pipelines and can lose short-lived
+    // Python output. Diagnostics go into the report so a failure is visible.
+    QString post;
+    {
+	QString pyexe = QString::fromLocal8Bit( pyexe_.buf() );
+	if ( pyexe.isEmpty() || !QFileInfo(pyexe).isFile() )
+	{
+	    std::vector<std::string> cands;
+	    pythonCandidates( cands );
+	    for ( const auto& c : cands )
+	    {
+		const QString p = QString::fromLocal8Bit( c.c_str() );
+		if ( QFileInfo(p).isFile() ) { pyexe = p; break; }
+	    }
+	}
+	const QString script = fromLocal(scriptdir_.buf()) +
+			       QStringLiteral("/fix_mad_outputs.py");
+	post = QStringLiteral("postprocess: python=%1 script=%2")
+	     .arg(pyexe).arg(QFileInfo(script).isFile()
+			     ? QStringLiteral("ok") : QStringLiteral("missing"));
+	if ( !pyexe.isEmpty() && QFileInfo(script).isFile() )
+	{
+	    QProcess pp;
+	    pp.setProcessChannelMode( QProcess::MergedChannels );
+	    pp.setProgram( pyexe );
+	    pp.setArguments( QStringList()
+		<< script << QStringLiteral("--workdir") << wd
+		<< QStringLiteral("--outdir") << dir
+		<< QStringLiteral("--niter") << QString::number(niter) );
+	    pp.start();
+	    if ( pp.waitForStarted(30000) && pp.waitForFinished(180000) )
+	    {
+		const QString ob = QString::fromUtf8(pp.readAllStandardOutput())
+				     .trimmed();
+		post += QStringLiteral(" exit=%1 out=%2")
+			.arg(pp.exitCode()).arg(ob.left(200));
+		if ( pp.exitCode()!=0 )
+		    setErr( err, QStringLiteral("PNG/f32 派生失败：%1")
+				 .arg(ob) );
+	    }
+	    else
+	    {
+		post += QStringLiteral(" wait_failed=%1").arg(pp.errorString());
+		setErr( err, QStringLiteral("PNG/f32 后处理进程未正常结束：%1")
+			 .arg(pp.errorString()) );
+	    }
+	}
+    }
+
     const QString txt = QStringLiteral(
 	"backend = Madagascar sffwi2d (CPU, Cygwin)\n"
 	"workdir = %1\n"
 	"status  = SCons flow completed (sfmodeling2d -> sffwi2d -> sfgrey)\n"
 	"%2"
-	"figures = Fig/true_png.vpl, Fig/init_png.vpl (VPL)\n"
-	"note    = Objective values above are read back from objs.rsf. "
-	"VPL vector plots cannot be previewed by Qt; use the Python backend "
-	"for PNG figures and a depth-domain velocity cube.\n")
-	.arg(wd).arg(objtxt);
+	"figures = fwi_velocity_comparison.png, fwi_misfit.png\n"
+	"cube    = fwi_final_vp.f32 (depth domain, importable)\n"
+	"%3"
+	"note    = Objective values read back from objs.rsf; PNG/f32 derived "
+	"from vupdates.rsf by fix_mad_outputs.py.\n")
+	.arg(wd).arg(objtxt)
+	.arg(post.isEmpty() ? QString() : post + QStringLiteral("\n"));
 
     QFile f( dir + QStringLiteral("/fwi_summary.txt") );
     if ( f.open(QIODevice::WriteOnly) )
