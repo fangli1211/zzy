@@ -6,6 +6,7 @@ ________________________________________________________________________
 -*/
 
 #include "uigeodevkitworkbench.h"
+#include "uigeodevkitfomo.h"
 
 #include "uigeodevkitmod.h"
 
@@ -108,6 +109,7 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
     buildMainUI();
     connectSignals();
     refreshVolumeList();
+    restoreBackend();
     setStatus( QStringLiteral("就绪") );
     logMsg( QStringLiteral("工作台已启动。模块：DWT-U-Net 属性识别 / 数据体浏览。") );
 
@@ -273,12 +275,28 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
     QPushButton* opendata = new QPushButton( QStringLiteral("打开数据") );
     QPushButton* savebtn = new QPushButton( QStringLiteral("保存 ▾") );
     QPushButton* viewbtn = new QPushButton( QStringLiteral("查看数据") );
+    QPushButton* fwdbtn = new QPushButton( QStringLiteral("波场正演") );
+    fwdbtn->setToolTip( QStringLiteral(
+	"Fomo.jl 2D 声波正演（Julia + CUDA），独立于本工作台的 DWT-U-Net 流程。" ) );
     runbtn_ = new QPushButton( QStringLiteral("运行完整流程") );
     runbtn_->setStyleSheet( QStringLiteral(
 	"background:#2f62bb;color:white;border-color:#2f62bb;" ) );
+    // 计算后端：同一套流程可以走内置 C++ 引擎，也可以外接本机 MATLAB，
+    // 便于与既有 MATLAB 生产脚本对齐、或做交叉验证。
+    backendcombo_ = new QComboBox;
+    backendcombo_->addItems( { QStringLiteral("C++ 原生引擎"),
+			       QStringLiteral("MATLAB 引擎") } );
+    backendcombo_->setToolTip( QStringLiteral(
+	"C++ 原生：MODWT + ONNX Runtime，进程内计算，无外部依赖。\n"
+	"MATLAB 引擎：调用本机 MATLAB（Wavelet / Deep Learning Toolbox）\n"
+	"执行 modwt / semanticseg，脚本在 share/GeoDevKit/matlab 下。") );
     toolbar->addWidget( openflow ); toolbar->addWidget( opendata );
     toolbar->addWidget( savebtn ); toolbar->addWidget( viewbtn );
-    toolbar->addStretch( 1 ); toolbar->addWidget( runbtn_ );
+    toolbar->addWidget( fwdbtn );
+    toolbar->addStretch( 1 );
+    toolbar->addWidget( new QLabel(QStringLiteral("计算后端")) );
+    toolbar->addWidget( backendcombo_ );
+    toolbar->addWidget( runbtn_ );
     cl->addLayout( toolbar );
 
     QObject::connect( openflow, &QPushButton::clicked, this, [this](){ openFlow(); } );
@@ -286,6 +304,8 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
     QObject::connect( runbtn_, &QPushButton::clicked, this, [this](){ runAll(); } );
     QObject::connect( viewbtn, &QPushButton::clicked, this, [this](){
 	viewtabs_->setCurrentIndex( 0 ); renderView(); } );
+    QObject::connect( fwdbtn, &QPushButton::clicked, this, [](){
+	uiGeoDevKitFomoDlg::showDlg(); } );
 
     QMenu* savemenu = new QMenu( savebtn );
     QAction* a1 = savemenu->addAction( QStringLiteral("保存流程配置…") );
@@ -378,7 +398,7 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
 
     QHBoxLayout* footer = new QHBoxLayout;
     footer->addWidget( new QLabel(QStringLiteral("项目：寺河项目")) );
-    footer->addWidget( new QLabel(QStringLiteral("执行：OpendTect 原生 C++ 引擎")) );
+    footer->addWidget( new QLabel(QStringLiteral("执行：C++ 原生 / MATLAB 引擎 可切换")) );
     footer->addStretch( 1 );
     footer->addWidget( new QLabel(QStringLiteral("数据体 · 沿层属性 · U-Net")) );
     root->addLayout( footer );
@@ -397,6 +417,10 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
 
 void uiGeoDevKitWorkbenchDlg::connectSignals()
 {
+    if ( backendcombo_ )
+	QObject::connect( backendcombo_,
+	    QOverload<int>::of(&QComboBox::currentIndexChanged),
+	    this, [this](int idx){ setBackend(idx); } );
     QObject::connect( modtab_, &QTabBar::currentChanged, this, [this](int idx){
 	flowhint_->setText( idx==0
 	    ? QStringLiteral("流程：数据体导入 → 小波分解重构 → 沿层属性 → U-Net → 后验概率 → 混淆矩阵 → 结果展示")
@@ -489,7 +513,7 @@ void uiGeoDevKitWorkbenchDlg::loadVolume()
     datamin_ = *std::min_element( orig_.begin(), orig_.end() );
     datamax_ = *std::max_element( orig_.begin(), orig_.end() );
     proc_ = orig_; attr_ = prob_ = std::vector<float>( want, 0.f );
-    truth_.clear(); hasprob_=false; hastruth_=false;
+    truth_.clear(); hasprob_=false; hastruth_=false; truthisdemo_=false;
     samplespin_->setRange( 0, std::max(nsamp_-1,0) );
     samplespin_->setValue( sampleidx_ );
     srccombo_->setEnabled( true );
@@ -520,7 +544,7 @@ void uiGeoDevKitWorkbenchDlg::loadDemo()
     datamin_ = *std::min_element( orig_.begin(), orig_.end() );
     datamax_ = *std::max_element( orig_.begin(), orig_.end() );
     proc_ = orig_; attr_ = prob_ = std::vector<float>(want,0.f);
-    truth_.clear(); hasprob_=false; hastruth_=false;
+    truth_.clear(); hasprob_=false; hastruth_=false; truthisdemo_=false;
     curmid_.setUdf();
     samplespin_->setRange( 0, nsamp_-1 );
     samplespin_->setValue( sampleidx_ );
@@ -625,6 +649,7 @@ void uiGeoDevKitWorkbenchDlg::writeRealReport()
     QJsonObject root;
     root.insert( QStringLiteral("source"),
 	QStringLiteral("OpendTect uiGeoDevKit · 寺河真实数据完整流程") );
+    root.insert( QStringLiteral("backend"), backendName() );
     root.insert( QStringLiteral("grid"),
 	QStringLiteral("%1x%2").arg(gridw_).arg(gridh_) );
     root.insert( QStringLiteral("samples"), nsamp_ );
@@ -636,8 +661,9 @@ void uiGeoDevKitWorkbenchDlg::writeRealReport()
     root.insert( QStringLiteral("metrics"), m );
     root.insert( QStringLiteral("log"),
 	logfld_ ? logfld_->toPlainText() : QString() );
-    const QString fn = QStringLiteral(
-	"E:/矿大项目/软件test/_benchmark/new_workbench.json" );
+    const QString fn = QStringLiteral("E:/矿大项目/软件test/_benchmark/%1")
+	.arg( backend_ ? QStringLiteral("new_workbench_matlab.json")
+		       : QStringLiteral("new_workbench.json") );
     QFile f( fn );
     if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
     {

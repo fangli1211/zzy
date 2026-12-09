@@ -8,6 +8,18 @@
         <translation>地震解释工作台（寺河）...</translation>
     </message>
     <message>
+        <source>Mine GPR Radar Data Import...</source>
+        <translation>矿井地质雷达数据导入...</translation>
+    </message>
+    <message>
+        <source>Fomo Wavefield Forward Modelling...</source>
+        <translation>Fomo 波场正演模拟...</translation>
+    </message>
+    <message>
+        <source>Full Waveform Inversion (FWI)...</source>
+        <translation>全波形反演 FWI 速度建模...</translation>
+    </message>
+    <message>
         <source>Geological Interpretation Toolkit</source>
         <translation>地质解释定制工具包</translation>
     </message>

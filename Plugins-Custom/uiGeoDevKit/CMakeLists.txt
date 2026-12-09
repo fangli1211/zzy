@@ -36,6 +36,14 @@ set( OD_MODULE_SOURCES
     uigeodevkitattrib.cc
     geodevkitonnx.cc
     uigeodevkitonnx.cc
+    geodevkitmatlab.cc
+    geodevkitjulia.cc
+    uigeodevkitfomo.cc
+    geodevkitfwi.cc
+    uigeodevkitfwi.cc
+    geodevkitradar.cc
+    geodevkitradarsurvey.cc
+    uigeodevkitradar.cc
     uigeodevkitdwt.cc
     uigeodevkitml.cc
     uigeodevkitmdi.cc
@@ -62,6 +70,14 @@ set( OD_MODULE_INCFILES
     uigeodevkitattrib.h
     geodevkitonnx.h
     uigeodevkitonnx.h
+    geodevkitmatlab.h
+    geodevkitjulia.h
+    uigeodevkitfomo.h
+    geodevkitfwi.h
+    uigeodevkitfwi.h
+    geodevkitradar.h
+    geodevkitradarsurvey.h
+    uigeodevkitradar.h
     uigeodevkitdwt.h
     uigeodevkitml.h
     uigeodevkitmdi.h
@@ -159,3 +175,48 @@ install( FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_real.onnx"
     DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models"
     OPTIONAL )
+
+#-----------------------------------------------------------------------
+# MATLAB backend. The plugin never links the MATLAB Engine: it runs
+# "matlab -batch" and exchanges float32 files, so these plain-text .m
+# helpers are the whole MATLAB-side implementation and can be audited or
+# run standalone. They are installed next to the models so the workbench
+# finds them under <software>/share/GeoDevKit/matlab.
+#
+# Net-portable.mat is the customer's trained network container; ship it
+# locally (it is git-ignored) and the MATLAB backend needs nothing else.
+#-----------------------------------------------------------------------
+install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/matlab/"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/matlab"
+         FILES_MATCHING PATTERN "*.m" )
+
+install( FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_real.mat"
+    DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models"
+    OPTIONAL )
+
+#-----------------------------------------------------------------------
+# Mine GPR (*.dat) support: the standalone stdlib-only converter is shipped
+# next to the plugin so it can be audited or run in batch without OpendTect.
+#-----------------------------------------------------------------------
+install( FILES "${CMAKE_CURRENT_SOURCE_DIR}/tools/radar_dat.py"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/tools" )
+
+#-----------------------------------------------------------------------
+# Fomo.jl wave-field forward modelling backend. The plugin never links
+# Julia: it runs "julia --startup-file=no geodevkit_fwd.jl <workdir>" and
+# exchanges float32 files, so this plain-text .jl is the whole Julia-side
+# implementation and can be audited or run standalone.
+#-----------------------------------------------------------------------
+install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/julia/"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/julia"
+         FILES_MATCHING PATTERN "*.jl" )
+
+#-----------------------------------------------------------------------
+# FWI backends. The Python/numpy adjoint-state script and the Madagascar
+# wrapper are plain-text helpers installed under share/GeoDevKit/fwi.
+# The plugin launches them with QProcess; nothing is linked at build time.
+#-----------------------------------------------------------------------
+install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/fwi/"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/fwi"
+         FILES_MATCHING PATTERN "*.py" PATTERN "*.ps1" )

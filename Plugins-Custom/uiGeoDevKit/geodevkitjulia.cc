@@ -1,0 +1,401 @@
+/*+
+________________________________________________________________________
+
+ Fomo.jl 波场正演桥接 —— 外部 Julia 进程 + f32 文件交换
+
+ 1. 不链接 Julia C API：启动 "julia --startup-file=no geodevkit_fwd.jl
+    <workdir>"，避免对具体 Julia 版本的编译期依赖。
+ 2. Julia 侧全部是明文 .jl（share/GeoDevKit/julia/），客户可逐行审计。
+ 3. 计算期间每收到一行输出就回调一次，界面日志可显示实时进度。
+ 4. 子进程显式注入 JULIA_DEPOT_PATH，保证找到 CUDA.jl / Fomo.jl。
+________________________________________________________________________
+-*/
+
+#include "geodevkitjulia.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QProcessEnvironment>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+
+
+static void setErr( BufferString& err,const QString& msg )
+{
+    err = msg.toUtf8().constData();
+}
+
+
+GeoDevJuliaBridge::GeoDevJuliaBridge()
+{
+}
+
+
+GeoDevJuliaBridge::~GeoDevJuliaBridge()
+{
+}
+
+
+void GeoDevJuliaBridge::candidates( std::vector<std::string>& out )
+{
+    out.clear();
+    const QByteArray env = qEnvironmentVariable( "JULIA_EXE" ).toLocal8Bit();
+    if ( !env.isEmpty() )
+	out.push_back( std::string(env.constData()) );
+
+    // Explicit depot/bin from the current user PATH first.
+    const QStringList path = QString::fromLocal8Bit(qgetenv("PATH"))
+			     .split(QStringLiteral(";"),Qt::SkipEmptyParts);
+    for ( const QString& p : path )
+    {
+	if ( !p.contains(QStringLiteral("julia"),Qt::CaseInsensitive) )
+	    continue;
+	const QString exe = p + QStringLiteral("/julia.exe");
+	if ( QFileInfo(exe).isFile() )
+	{
+	    const std::string s( exe.toLocal8Bit().constData() );
+	    if ( std::find(out.begin(),out.end(),s)==out.end() )
+		out.push_back( s );
+	}
+    }
+
+    // Common install roots: E:/julia-<ver>/bin/julia.exe, sorted descending.
+    const char* roots[] = { "E:/", "D:/", "C:/", "F:/" };
+    for ( const char* r : roots )
+    {
+	QDir d( QString::fromLocal8Bit(r) );
+	if ( !d.exists() ) continue;
+	const QStringList subs = d.entryList(
+		QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name );
+	for ( int i=subs.size()-1; i>=0; i-- )
+	{
+	    if ( !subs[i].startsWith(QStringLiteral("julia"),
+				     Qt::CaseInsensitive) ) continue;
+	    const QString exe = d.absoluteFilePath( subs[i] +
+			QStringLiteral("/bin/julia.exe") );
+	    if ( QFileInfo(exe).isFile() )
+	    {
+		const std::string s( exe.toLocal8Bit().constData() );
+		if ( std::find(out.begin(),out.end(),s)==out.end() )
+		    out.push_back( s );
+	    }
+	}
+    }
+}
+
+
+void GeoDevJuliaBridge::setExecutable( const char* p )
+{
+    exe_ = p && *p ? p : "";
+}
+
+
+bool GeoDevJuliaBridge::hasExecutable() const
+{
+    return !exe_.isEmpty() &&
+	   QFileInfo(QString::fromLocal8Bit(exe_.buf())).isFile();
+}
+
+
+void GeoDevJuliaBridge::setScriptDir( const char* p )
+{
+    scriptdir_ = p && *p ? p : "";
+}
+
+
+void GeoDevJuliaBridge::setDepot( const char* p )
+{
+    depot_ = p && *p ? p : "";
+}
+
+
+bool GeoDevJuliaBridge::prepare( BufferString& err ) const
+{
+    if ( !hasExecutable() )
+    {
+	setErr( err, QStringLiteral("未找到 Julia 可执行文件（julia.exe）。"
+		"请设置环境变量 JULIA_EXE，或在计算环境中指定路径。") );
+	return false;
+    }
+    const QString sd = QString::fromLocal8Bit( scriptdir_.buf() );
+    if ( sd.isEmpty() ||
+	 !QFileInfo(sd + QStringLiteral("/geodevkit_fwd.jl")).isFile() )
+    {
+	setErr( err, QStringLiteral("Julia 脚本目录缺失：%1（应包含 "
+		"geodevkit_fwd.jl）。").arg(sd) );
+	return false;
+    }
+    return true;
+}
+
+
+bool GeoDevJuliaBridge::exec( const char* const* args,int nargs,
+			       BufferString& out,int timeoutms,
+			       const Progress& onLine ) const
+{
+    out.setEmpty();
+    QStringList sl;
+    for ( int i=0; i<nargs; i++ )
+	sl << QString::fromLocal8Bit( args[i] );
+
+    QProcess p;
+    p.setProgram( QString::fromLocal8Bit(exe_.buf()) );
+    p.setArguments( sl );
+    p.setProcessChannelMode( QProcess::MergedChannels );
+
+    // Julia 包仓库必须在子进程里显式指定：用户级环境变量不会回灌到
+    // 已经运行的 od_main 进程。默认回退到本机 E:/JuliaDepot。
+    QProcessEnvironment pe = QProcessEnvironment::systemEnvironment();
+    QString depot = QString::fromLocal8Bit( depot_.buf() );
+    if ( depot.isEmpty() )
+	depot = QString::fromLocal8Bit( qgetenv("JULIA_DEPOT_PATH") );
+    if ( depot.isEmpty() && QFileInfo(QStringLiteral("E:/JuliaDepot")).isDir() )
+	depot = QStringLiteral("E:/JuliaDepot");
+    if ( !depot.isEmpty() )
+	pe.insert( QStringLiteral("JULIA_DEPOT_PATH"),depot );
+    p.setProcessEnvironment( pe );
+
+    p.start();
+    if ( !p.waitForStarted(30000) )
+    {
+	setErr( out, QStringLiteral("Julia 进程启动失败：%1")
+			.arg(p.errorString()) );
+	return false;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    QByteArray buf;
+    while ( p.state()!=QProcess::NotRunning )
+    {
+	p.waitForReadyRead( 200 );
+	const QByteArray chunk = p.readAllStandardOutput();
+	if ( !chunk.isEmpty() )
+	{
+	    buf += chunk;
+	    if ( onLine )
+	    {
+		const QList<QByteArray> lines = chunk.split( '\n' );
+		for ( const QByteArray& ln : lines )
+		    if ( !ln.trimmed().isEmpty() )
+			onLine( QString::fromLocal8Bit(ln).trimmed().toUtf8()
+				.constData() );
+	    }
+	}
+	if ( timer.elapsed()>timeoutms )
+	{
+	    p.kill();
+	    p.waitForFinished( 5000 );
+	    buf += p.readAll();
+	    out = buf.constData();
+	    setErr( out, QStringLiteral("Fomo 正演超时（%1 秒）。")
+			   .arg(timeoutms/1000) );
+	    return false;
+	}
+	QCoreApplication::processEvents();
+    }
+    buf += p.readAll();
+    out = buf.constData();
+    if ( p.exitStatus()!=QProcess::NormalExit || p.exitCode()!=0 )
+	return false;
+    return true;
+}
+
+
+bool GeoDevJuliaBridge::version( BufferString& ver,BufferString& err ) const
+{
+    ver.setEmpty();
+    if ( !hasExecutable() ) { prepare(err); return false; }
+    const char* args[] = { "--version" };
+    BufferString out;
+    if ( !exec(args,1,out,60000,Progress()) ) { err = out; return false; }
+    QStringList lines = QString::fromLocal8Bit( out.buf() )
+			.split( QLatin1Char('\n'), Qt::SkipEmptyParts );
+    for ( const QString& ln : lines )
+    {
+	const QString t = ln.trimmed();
+	if ( !t.isEmpty() ) { ver = t.toUtf8().constData(); return true; }
+    }
+    setErr( err, QStringLiteral("Julia 未返回版本号。") );
+    return false;
+}
+
+
+// Environment check uses a tiny inline Julia program (no work dir needed).
+bool GeoDevJuliaBridge::environment( BufferString& report,BufferString& err ) const
+{
+    report.setEmpty();
+    if ( !hasExecutable() ) { prepare(err); return false; }
+    const QString code = QStringLiteral(
+	"using CUDA; using Fomo; "
+	"println(\"GPU: \", CUDA.name(CUDA.device())); "
+	"println(\"devices: \", length(CUDA.devices())); "
+	"println(\"Fomo: OK\")" );
+    const QByteArray c = code.toLocal8Bit();
+    const char* args[] = { "--startup-file=no", "-e", c.constData() };
+    BufferString out;
+    const bool ok = exec( args,3,out,300000,Progress() );
+    report = out;
+    if ( !ok )
+	setErr( err, QStringLiteral("Julia/Fomo 环境自检失败：%1")
+			.arg(QString::fromLocal8Bit(out.buf())) );
+    return ok;
+}
+
+
+static QString makeWorkDir()
+{
+    static int counter = 0;
+    const QString base = QDir::tempPath() + QStringLiteral(
+	"/geodevkit_julia_%1_%2" )
+	.arg( QCoreApplication::applicationPid() ).arg( ++counter );
+    QDir().mkpath( base );
+    return QDir::fromNativeSeparators( base );
+}
+
+
+static bool writeF32( const QString& fn,const float* d,size_t n,QString& why )
+{
+    QFile f( fn );
+    if ( !f.open(QIODevice::WriteOnly) )
+    {
+	why = f.errorString();
+	return false;
+    }
+    const qint64 bytes = (qint64)( n*sizeof(float) );
+    if ( f.write( (const char*)d,bytes )!=bytes )
+    {
+	why = f.errorString();
+	return false;
+    }
+    f.close();
+    return true;
+}
+
+
+static bool readF32( const QString& fn,std::vector<float>& d,size_t expect,
+		     QString& why )
+{
+    QFile f( fn );
+    if ( !f.open(QIODevice::ReadOnly) )
+    {
+	why = QStringLiteral("输出文件未生成：%1").arg(fn);
+	return false;
+    }
+    const qint64 sz = f.size();
+    if ( sz < (qint64)(expect*sizeof(float)) )
+    {
+	why = QStringLiteral("输出尺寸不符：%1 字节，至少需要 %2 字节")
+		.arg(sz).arg((qint64)(expect*sizeof(float)));
+	return false;
+    }
+    d.resize( expect );
+    if ( f.read( (char*)d.data(),(qint64)(expect*sizeof(float)) )!=
+	 (qint64)(expect*sizeof(float)) )
+    {
+	why = QStringLiteral("输出读取失败：%1").arg(fn);
+	return false;
+    }
+    return true;
+}
+
+
+bool GeoDevJuliaBridge::forward( const float* vp,const float* rho,
+	int nx,int nz,float dh,float dt,int nt,float f0,int nbc,int fdorder,
+	const char* boundary,bool freesurface,
+	int sx,int sz,int rx0,int rx1,int rxstep,int rz,
+	std::vector<float>& seis,BufferString& report,BufferString& err,
+	const Progress& prog )
+{
+    seis.clear();
+    report.setEmpty();
+    if ( !prepare(err) ) return false;
+    if ( nx<=0 || nz<=0 || nt<=0 )
+    {
+	setErr( err, QStringLiteral("网格尺寸无效（nx/nz/nt 必须为正）。") );
+	return false;
+    }
+    if ( rx1<rx0 || rxstep<1 )
+    {
+	setErr( err, QStringLiteral("接收器范围无效。") );
+	return false;
+    }
+
+    const int nrec = (rx1-rx0)/rxstep + 1;
+    const QString dir = makeWorkDir();
+    workdir_ = dir.toLocal8Bit().constData();
+    const QString vpf = dir + QStringLiteral("/vp.f32");
+    const QString rhof = dir + QStringLiteral("/rho.f32");
+    const QString pf = dir + QStringLiteral("/params.txt");
+    const QString outf = dir + QStringLiteral("/seis.f32");
+    const QString repf = dir + QStringLiteral("/report.txt");
+
+    QString why;
+    if ( !writeF32(vpf,vp,(size_t)nx*nz,why) ||
+	 !writeF32(rhof,rho,(size_t)nx*nz,why) )
+    {
+	setErr( err, QStringLiteral("写入速度/密度临时文件失败：%1").arg(why) );
+	return false;
+    }
+
+    const QString params = QStringLiteral(
+	"nx=%1\nnz=%2\ndh=%3\ndt=%4\nnt=%5\nf0=%6\n"
+	"nbc=%7\nfd_order=%8\nboundary=%9\nfree_surface=%10\n"
+	"sx=%11\nsz=%12\nrx0=%13\nrx1=%14\nrxstep=%15\nrz=%16\n" )
+	.arg(nx).arg(nz)
+	.arg(dh,0,'g',8).arg(dt,0,'g',10)
+	.arg(nt).arg(f0,0,'g',8)
+	.arg(nbc).arg(fdorder)
+	.arg(QString::fromLatin1(boundary ? boundary : "habc"))
+	.arg(freesurface ? 1 : 0)
+	.arg(sx).arg(sz).arg(rx0).arg(rx1).arg(rxstep).arg(rz);
+    const QByteArray paramsbytes = params.toLocal8Bit();
+    QFile pfile( pf );
+    if ( !pfile.open(QIODevice::WriteOnly) ||
+	 pfile.write(paramsbytes)!=paramsbytes.size() )
+    {
+	setErr( err, QStringLiteral("写入正演参数文件失败。") );
+	return false;
+    }
+    pfile.close();
+
+    const QString script = QString::fromLocal8Bit( scriptdir_.buf() ) +
+			   QStringLiteral("/geodevkit_fwd.jl");
+    const QByteArray a1 = script.toLocal8Bit();
+    const QByteArray a2 = dir.toLocal8Bit();
+    const char* args[] = { "--startup-file=no", a1.constData(),
+			   a2.constData() };
+    BufferString log;
+    // Julia 首次 using CUDA/Fomo 可能需要预编译；留 20 分钟。
+    const bool ok = exec( args,3,log,1200000,prog );
+    if ( !ok )
+    {
+	QFile ef( dir + QStringLiteral("/error.txt") );
+	QString detail;
+	if ( ef.open(QIODevice::ReadOnly) )
+	    detail = QString::fromLocal8Bit( ef.readAll() );
+	if ( detail.isEmpty() ) detail = QString::fromLocal8Bit( log.buf() );
+	setErr( err, QStringLiteral("Fomo 正演失败：%1").arg(detail) );
+	return false;
+    }
+
+    if ( !readF32(outf,seis,(size_t)nrec*nt,why) )
+    {
+	setErr( err, QStringLiteral("Fomo 炮记录无效：%1").arg(why) );
+	return false;
+    }
+
+    QFile rf( repf );
+    if ( rf.open(QIODevice::ReadOnly) )
+	report = rf.readAll().constData();
+
+    return true;
+}

@@ -42,6 +42,9 @@ ________________________________________________________________________
 #include "uigeodevkitml.h"
 #include "uigeodevkitmdi.h"
 #include "uigeodevkitworkbench.h"
+#include "uigeodevkitradar.h"
+#include "uigeodevkitfomo.h"
+#include "uigeodevkitfwi.h"
 
 #include "callback.h"
 #include "commondefs.h"
@@ -109,6 +112,9 @@ private:
     void		showONNXDlg(CallBacker*);
     void		showMLDlg(CallBacker*);
     void		showWorkbenchDlg(CallBacker*);
+    void		showRadarDlg(CallBacker*);
+    void		showFomoDlg(CallBacker*);
+    void		showFWIDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
     // 主窗口内标签页视窗（原生 3D 视窗 + Qt 原生标签栏）
@@ -132,6 +138,15 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("Seismic Interpretation Workbench (Sihe)..."),
 		mCB(this,uiGeoDevKitMgr,showWorkbenchDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("Mine GPR Radar Data Import..."),
+		mCB(this,uiGeoDevKitMgr,showRadarDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("Fomo Wavefield Forward Modelling..."),
+		mCB(this,uiGeoDevKitMgr,showFomoDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("Full Waveform Inversion (FWI)..."),
+		mCB(this,uiGeoDevKitMgr,showFWIDlg) ) );
     mnu->insertSeparator();
     mnu->insertAction( new uiAction(
 		tr("Survey and Environment Check..."),
@@ -339,6 +354,28 @@ void uiGeoDevKitMgr::showWorkbenchDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showRadarDlg( CallBacker* )
+{
+    // 矿井地质雷达 .dat 原生解析 + 导出 SEG-Y，供 OpendTect 导入。
+    uiGeoDevKitRadarDlg::showDlg();
+}
+
+
+void uiGeoDevKitMgr::showFomoDlg( CallBacker* )
+{
+    // Fomo.jl 2D 声波波场正演：Julia 外部进程 + f32 交换。
+    uiGeoDevKitFomoDlg::showDlg();
+}
+
+
+void uiGeoDevKitMgr::showFWIDlg( CallBacker* )
+{
+    // 全波形反演：Python/numpy 或 Madagascar sffwi2d 外部进程 +
+    // PNG/f32 结果交换，可把反演速度体直接写入当前工区。
+    uiGeoDevKitFWIDlg::showDlg();
+}
+
+
 void uiGeoDevKitMgr::showAbout( CallBacker* )
 {
     uiMSG().message( tr(
@@ -389,6 +426,21 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( wbstart=="1" || wbstart=="demo" || wbstart=="real" )
 	QTimer::singleShot( 1800, [](){
 	    uiGeoDevKitWorkbenchDlg::showWorkbench(); } );
+
+    // 雷达数据导入向导：OD_GEODEVKIT_RADAR=1 时启动后自动弹出。
+    if ( qgetenv("OD_GEODEVKIT_RADAR")=="1" )
+	QTimer::singleShot( 2000, [](){
+	    uiGeoDevKitRadarDlg::showDlg(); } );
+
+    // Fomo 波场正演向导：OD_GEODEVKIT_FOMO=1 时启动后自动弹出。
+    if ( qgetenv("OD_GEODEVKIT_FOMO")=="1" )
+	QTimer::singleShot( 2500, [](){
+	    uiGeoDevKitFomoDlg::showDlg(); } );
+
+    // 全波形反演向导：OD_GEODEVKIT_FWI=1 时启动后自动弹出。
+    if ( qgetenv("OD_GEODEVKIT_FWI")=="1" )
+	QTimer::singleShot( 3000, [](){
+	    uiGeoDevKitFWIDlg::showDlg(); } );
 
     return nullptr; // nullptr 表示加载成功
 }

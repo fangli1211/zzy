@@ -5,3 +5,6 @@
 # inst/share/GeoDevKit/models/. Without it the plugin falls back to
 # sihe_unet_placeholder.onnx (random weights, full pipeline but low F1).
 sihe_unet_real.onnx
+# Same asset in its original MATLAB container, used by the MATLAB backend
+# (copied from the customer's Net-portable.mat). Never committed.
+sihe_unet_real.mat

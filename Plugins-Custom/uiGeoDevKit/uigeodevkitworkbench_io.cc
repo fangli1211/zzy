@@ -10,11 +10,14 @@ ________________________________________________________________________
 #include "uigeodevkitmod.h"
 
 #include "geodevkitonnx.h"
+#include "geodevkitmatlab.h"
 
 #include "filepath.h"
 #include "oddirs.h"
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QFile>
 #include <QFileDialog>
@@ -174,68 +177,121 @@ void uiGeoDevKitWorkbenchDlg::showEnvironment()
 {
     QDialog dlg( this );
     dlg.setWindowTitle( QStringLiteral("计算环境") );
-    dlg.resize( 620, 470 );
+    dlg.resize( 760, 620 );
     QVBoxLayout* l = new QVBoxLayout( &dlg );
-    l->addWidget( new QLabel( QStringLiteral(
-	"内置小波算法、U-Net 模型和计算服务。选择本机 MATLAB 后即可运行训练脚本。") ) );
+    QLabel* intro = new QLabel( QStringLiteral(
+	"两套计算后端二选一：内置 C++ 引擎（无外部依赖），或调用本机 MATLAB"
+	"（需 Wavelet Toolbox 与 Deep Learning Toolbox）。"
+	"两条链路吃同一份数据、输出同一套结果，可交叉验证。") );
+    intro->setWordWrap( true );
+    l->addWidget( intro );
 
     FilePath mdlbase( GetSoftwareDir(false) );
     mdlbase.add( "share" ).add( "GeoDevKit" ).add( "models" );
     FilePath realmdl( mdlbase ), phmdl( mdlbase );
     realmdl.add( "sihe_unet_real.onnx" );
     phmdl.add( "sihe_unet_placeholder.onnx" );
-    const bool hasreal = QFileInfo(QString::fromUtf8(realmdl.fullPath().buf())).exists();
+    const bool hasreal =
+	QFileInfo(QString::fromUtf8(realmdl.fullPath().buf())).exists();
     const bool modelok = hasreal ||
-	    QFileInfo(QString::fromUtf8(phmdl.fullPath().buf())).exists();
-    const QString matlab = QStringLiteral("E:/Program Files/MATLAB/R2022a/bin/matlab.exe");
+	QFileInfo(QString::fromUtf8(phmdl.fullPath().buf())).exists();
 
     QPlainTextEdit* status = new QPlainTextEdit;
     status->setReadOnly( true );
     l->addWidget( new QLabel(QStringLiteral("环境组件")) );
     l->addWidget( status );
+
+    QFormLayout* form = new QFormLayout;
+    QComboBox* be = new QComboBox;
+    be->addItems( { QStringLiteral("C++ 原生引擎"),
+		    QStringLiteral("MATLAB 引擎") } );
+    be->setCurrentIndex( backend_ );
+    form->addRow( QStringLiteral("当前计算后端"), be );
+
+    QLineEdit* mp = new QLineEdit( matlabExe() );
+    QPushButton* mbrowse = new QPushButton( QStringLiteral("浏览…") );
+    QHBoxLayout* mrow = new QHBoxLayout;
+    mrow->addWidget( mp, 1 ); mrow->addWidget( mbrowse );
+    form->addRow( QStringLiteral("MATLAB 程序路径"), mrow );
+
+    QLineEdit* mm = new QLineEdit( matlabModel() );
+    QPushButton* mmbrowse = new QPushButton( QStringLiteral("浏览…") );
+    QHBoxLayout* mmrow = new QHBoxLayout;
+    mmrow->addWidget( mm, 1 ); mmrow->addWidget( mmbrowse );
+    form->addRow( QStringLiteral("U-Net 权重 (Net-portable.mat)"), mmrow );
+
+    QLabel* scripts = new QLabel( matlabScriptDir() );
+    scripts->setWordWrap( true );
+    scripts->setStyleSheet( QStringLiteral("color:#687b92;font-size:12px;") );
+    form->addRow( QStringLiteral("MATLAB 脚本目录"), scripts );
+    l->addLayout( form );
+
     auto refresh = [&](){
+	const QString exe = mp->text().trimmed();
 	QStringList ls;
-	ls << QStringLiteral("小波核心函数（MODWT 4 基 / 选层重构）  ").append(
+	ls << QStringLiteral("计算后端                          ").append(
+	    backend_ ? QStringLiteral("MATLAB 引擎")
+		     : QStringLiteral("C++ 原生（MODWT + ONNX）"));
+	ls << QStringLiteral("小波核心（MODWT 4 基 / 选层重构）  ").append(
 	    QStringLiteral("已内置"));
-	ls << QStringLiteral("寺河 U-Net 模型（ONNX）               ").append(
-	    hasreal ? QStringLiteral("真实权重已加载")
+	ls << QStringLiteral("U-Net 模型（ONNX）                ").append(
+	    hasreal ? QStringLiteral("真实权重已就绪")
 		    : (modelok ? QStringLiteral("占位权重") : QStringLiteral("缺失")));
-	ls << QStringLiteral("ONNX Runtime C++ 推理                 ").append(
+	ls << QStringLiteral("ONNX Runtime C++ 推理             ").append(
 	    QStringLiteral("已链接"));
-	ls << QStringLiteral("本地计算服务（OpendTect 插件）        ").append(
-	    QStringLiteral("已启动"));
-	ls << QStringLiteral("MATLAB R2022a                         ").append(
-	    QFileInfo(matlabpath_ && !matlabpath_->text().isEmpty()
-		      ? matlabpath_->text() : matlab).exists()
-	    ? QStringLiteral("已找到") : QStringLiteral("未找到"));
+	ls << QStringLiteral("MATLAB 可执行文件                 ").append(
+	    QFileInfo(exe).isFile() ? QStringLiteral("已找到")
+				    : QStringLiteral("未找到"));
+	ls << QStringLiteral("U-Net 权重（MATLAB 用）           ").append(
+	    QFileInfo(mm->text().trimmed()).isFile()
+		? QStringLiteral("已找到") : QStringLiteral("未找到"));
+	ls << QStringLiteral("MATLAB 脚本目录                   ").append(
+	    QFileInfo( matlabScriptDir() +
+		       QStringLiteral("/geodevkit_wavelet.m") ).isFile()
+		? QStringLiteral("已就绪") : QStringLiteral("缺失"));
 	status->setPlainText( ls.join(QStringLiteral("\n")) );
     };
     refresh();
 
-    QFormLayout* form = new QFormLayout;
-    matlabpath_ = new QLineEdit( matlab );
-    form->addRow( QStringLiteral("MATLAB 程序路径"), matlabpath_ );
-    l->addLayout( form );
-
     QHBoxLayout* btns = new QHBoxLayout;
-    QPushButton* browse = new QPushButton( QStringLiteral("浏览…") );
-    QPushButton* apply = new QPushButton( QStringLiteral("应用本次") );
-    QPushButton* save = new QPushButton( QStringLiteral("保存设置") );
+    QPushButton* apply = new QPushButton( QStringLiteral("应用并保存") );
     QPushButton* check = new QPushButton( QStringLiteral("检查计算环境") );
     check->setStyleSheet( QStringLiteral("background:#2f62bb;color:white;") );
-    btns->addWidget( browse ); btns->addWidget( apply );
-    btns->addWidget( save ); btns->addWidget( check );
+    btns->addWidget( apply ); btns->addWidget( check );
     l->addLayout( btns );
 
-    QObject::connect( browse, &QPushButton::clicked, &dlg, [&](){
+    QObject::connect( mbrowse, &QPushButton::clicked, &dlg, [&](){
 	const QString fn = QFileDialog::getOpenFileName( &dlg,
-	    QStringLiteral("选择 MATLAB 可执行文件"),
-	    matlabpath_->text(), QStringLiteral("matlab.exe") );
-	if ( !fn.isEmpty() ) matlabpath_->setText( fn );
+	    QStringLiteral("选择 MATLAB 可执行文件"), mp->text(),
+	    QStringLiteral("matlab.exe (matlab.exe)") );
+	if ( !fn.isEmpty() ) { mp->setText( fn ); refresh(); }
     } );
-    QObject::connect( apply, &QPushButton::clicked, &dlg, [&](){ refresh(); } );
-    QObject::connect( save, &QPushButton::clicked, &dlg, [&](){
-	logMsg( QStringLiteral("MATLAB 路径已记录：%1").arg(matlabpath_->text()) );
+    QObject::connect( mmbrowse, &QPushButton::clicked, &dlg, [&](){
+	const QString fn = QFileDialog::getOpenFileName( &dlg,
+	    QStringLiteral("选择 Net-portable.mat"), mm->text(),
+	    QStringLiteral("MATLAB 数据 (*.mat)") );
+	if ( !fn.isEmpty() ) { mm->setText( fn ); refresh(); }
+    } );
+    QObject::connect( be, QOverload<int>::of(&QComboBox::currentIndexChanged),
+	&dlg, [&](int){ refresh(); } );
+    QObject::connect( apply, &QPushButton::clicked, &dlg, [&](){
+	matlabexe_ = mp->text().trimmed();
+	matlabmodel_ = mm->text().trimmed();
+	backend_ = be->currentIndex();
+	if ( backendcombo_ )
+	{
+	    const bool blocked = backendcombo_->blockSignals( true );
+	    backendcombo_->setCurrentIndex( backend_ );
+	    backendcombo_->blockSignals( blocked );
+	}
+	saveBackend();
+	logMsg( QStringLiteral("计算环境已保存：后端=%1；MATLAB=%2；权重=%3")
+	    .arg( backend_ ? QStringLiteral("MATLAB 引擎")
+			   : QStringLiteral("C++ 原生") )
+	    .arg( matlabexe_.isEmpty() ? QStringLiteral("(未设置)") : matlabexe_ )
+	    .arg( matlabmodel_.isEmpty() ? QStringLiteral("(默认查找)") : matlabmodel_ ) );
+	setStatus( backend_ ? QStringLiteral("MATLAB 引擎")
+			    : QStringLiteral("C++ 原生引擎") );
 	refresh();
     } );
     QObject::connect( check, &QPushButton::clicked, &dlg, [&](){
@@ -245,19 +301,39 @@ void uiGeoDevKitWorkbenchDlg::showEnvironment()
 	const QByteArray mf = QString::fromUtf8(
 		(hasreal ? realmdl : phmdl).fullPath().buf() ).toUtf8();
 	const bool unet = sess.load( mf.constData(), err ) && sess.isReady();
-	r << QStringLiteral("小波分解与重构 · %1").arg(QStringLiteral("通过"));
-	r << QStringLiteral("  MODWT 选层重构已在本机数值验证（误差 ≤ 4.8e-7）");
-	r << QStringLiteral("U-Net 推理 · %1").arg(unet?QStringLiteral("通过"):QStringLiteral("未通过"));
-	r << QStringLiteral("  %1").arg(unet?QStringLiteral("ONNX Runtime 会话创建成功")
-					    : QString::fromUtf8(QByteArray(err.buf())));
-	const bool ml = QFileInfo(matlabpath_->text()).exists();
-	r << QStringLiteral("MATLAB 训练脚本 · %1").arg(ml?QStringLiteral("已找到"):QStringLiteral("未提供"));
-	r << QStringLiteral("  真实 Net.mat / 训练样本尚未随发布包提供。");
+	r << QStringLiteral("【C++ 引擎】");
+	r << QStringLiteral("  小波 MODWT · 已内置（数值验证误差 ≤ 4.8e-7）");
+	r << QStringLiteral("  U-Net 推理 · %1").arg(
+		unet ? QStringLiteral("通过（ONNX Runtime 会话创建成功）")
+		     : QString::fromUtf8(QByteArray(err.buf())) );
+	r << QStringLiteral("【MATLAB 引擎】");
+	const QString exe = mp->text().trimmed();
+	if ( !QFileInfo(exe).isFile() )
+	    r << QStringLiteral("  未找到 matlab.exe，请先指定路径。");
+	else
+	{
+	    status->setPlainText( r.join(QStringLiteral("\n")) +
+		QStringLiteral("\n  正在自检 MATLAB（首次启动约 10-20 秒）…") );
+	    GeoDevMatlabBridge mb;
+	    mb.setExecutable( exe.toLocal8Bit().constData() );
+	    mb.setScriptDir( matlabScriptDir().toLocal8Bit().constData() );
+	    BufferString rep, merr;
+	    QApplication::setOverrideCursor( Qt::WaitCursor );
+	    const bool ok = mb.selfTest(
+		mm->text().trimmed().toLocal8Bit().constData(), rep, merr );
+	    QApplication::restoreOverrideCursor();
+	    r << QStringLiteral("  自检%1").arg(
+		ok ? QStringLiteral("通过") : QStringLiteral("未通过") );
+	    const QString txt = QString::fromLocal8Bit( rep.buf() ).trimmed();
+	    if ( !txt.isEmpty() ) r << txt;
+	    if ( !ok && !merr.isEmpty() )
+		r << QString::fromUtf8(merr.buf());
+	    logMsg( QStringLiteral("MATLAB 自检%1").arg(
+		ok ? QStringLiteral("通过") : QStringLiteral("未通过")) );
+	}
 	status->setPlainText( r.join(QStringLiteral("\n")) );
-	logMsg( QStringLiteral("计算环境检查完成。ONNX=%1 MATLAB=%2")
-		.arg(unet?QStringLiteral("通过"):QStringLiteral("未通过"))
-		.arg(ml?QStringLiteral("通过"):QStringLiteral("未提供")) );
     } );
+
     QPushButton* close = new QPushButton( QStringLiteral("关闭") );
     l->addWidget( close );
     QObject::connect( close, &QPushButton::clicked, &dlg, [&](){ dlg.accept(); } );

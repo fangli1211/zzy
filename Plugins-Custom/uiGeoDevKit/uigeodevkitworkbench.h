@@ -18,9 +18,13 @@ ________________________________________________________________________
 
  实现边界：
    - 界面与数据流在 C++/Qt 中原生实现，不依赖 Electron / Python 后端；
-   - 小波重构复用 GeoDevMODWT1D，U-Net 推理复用 GeoDevONNXSession；
-   - 真实权重 Net.mat / 训练样本未随发布包提供，训练与模型导入保留
-     完整界面并在执行时给出明确提示，占位 ONNX 仅用于打通链路。
+   - 计算后端二选一（工具栏「计算后端」）：
+       * C++ 原生：GeoDevMODWT1D 做小波重构，GeoDevONNXSession 做 U-Net；
+       * MATLAB 引擎：GeoDevMatlabBridge 调本机 matlab -batch，
+         执行 share/GeoDevKit/matlab 下的 modwt / semanticseg 脚本。
+     两者同参数、同输入、同输出缓冲区，MATLAB 不可用时自动回退 C++；
+   - 真实权重为甲方资产：ONNX 版 sihe_unet_real.onnx、MATLAB 版
+     sihe_unet_real.mat，均不入库，随部署手工放置。
 ________________________________________________________________________
 -*/
 
@@ -116,6 +120,7 @@ private:
     void		importAttributeImage();
     void		clearTruth();
     void		loadEvaluationDemo();
+    void		makeDemoTruth();	// 只补标签，不覆盖概率图
 
     //---- view ------------------------------------------------------------
     void		renderView();
@@ -129,6 +134,21 @@ private:
     static QImage	gridImage( const std::vector<float>& grid,int w,int h,
 				   float mn,float mx,const QString& palette,
 				   bool clip );
+
+    //---- compute backend (C++ native vs MATLAB engine) -------------------
+    void		restoreBackend();
+    void		setBackend( int idx );
+    void		saveBackend();
+    QString		matlabExe() const;
+    QString		matlabModel() const;
+    QString		matlabScriptDir() const;
+    QString		backendName() const;
+    void		gatherTraces( std::vector<float>& tr,int ns ) const;
+    bool		runWaveletMatlab( const std::vector<float>& traces,int ns,
+				const QString& basis,int level,const bool* mask,
+				QString& used );
+    bool		runUnetMatlab( const std::vector<float>& img,int w,int h,
+			       std::vector<float>& faultprob );
 
     //---- output ----------------------------------------------------------
     void		openFlow();
@@ -171,6 +191,14 @@ private:
     QLineEdit*		matlabpath_	= nullptr;
     QPushButton*	runbtn_		= nullptr;
 
+    // 计算后端：0 = C++ 原生（MODWT + ONNX），1 = MATLAB 引擎（modwt +
+    // semanticseg）。选择持久化在 %APPDATA%/OpendTect/GeoDevKit.ini。
+    QComboBox*		backendcombo_	= nullptr;
+    int			backend_	= 0;
+    QString		matlabexe_;
+    QString		matlabmodel_;
+    bool		busy_		= false;
+
     std::vector<float>	orig_;
     std::vector<float>	proc_;
     std::vector<float>	attr_;
@@ -191,6 +219,7 @@ private:
     QString		datasource_	= QStringLiteral("original");
     bool		hasprob_	= false;
     bool		hastruth_	= false;
+    bool		truthisdemo_	= false;  // 指标口径：演示标签不可当真实精度
     QMap<QString,QString> metrics_;
 };
 

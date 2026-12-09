@@ -11,6 +11,7 @@ ________________________________________________________________________
 
 #include "geodevkitmodwt.h"
 #include "geodevkitonnx.h"
+#include "geodevkitmatlab.h"
 
 #include "filepath.h"
 #include "oddirs.h"
@@ -36,6 +37,7 @@ ________________________________________________________________________
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -397,7 +399,12 @@ void uiGeoDevKitWorkbenchDlg::runNode( int row )
 
 void uiGeoDevKitWorkbenchDlg::runAll()
 {
-    logMsg( QStringLiteral("===== 运行完整流程 =====") );
+    if ( busy_ )
+    {
+	logMsg( QStringLiteral("正在计算中，请等待当前步骤结束。") );
+	return;
+    }
+    logMsg( QStringLiteral("===== 运行完整流程（后端：%1）=====").arg(backendName()) );
     for ( int i=0; i<nodes_.size(); i++ )
     {
 	const QString t = nodes_[i].type;
@@ -415,6 +422,252 @@ static GeoDevMODWT1D::Basis basisOf( const QString& s )
     if ( s==QStringLiteral("sym4") ) return GeoDevMODWT1D::SYM4;
     if ( s==QStringLiteral("coif1") ) return GeoDevMODWT1D::COIF1;
     return GeoDevMODWT1D::DB4;
+}
+
+
+//------------------------------------------------------------------------
+// 计算后端：C++ 原生 / MATLAB 引擎
+//
+// 两者跑同一套参数、同一份输入，输出落在同一组缓冲区里，只有 "谁在算"
+// 不同。选择保存在 %APPDATA%/OpendTect/GeoDevKit.ini，下次启动沿用；
+// 也可用环境变量 OD_GEODEVKIT_BACKEND=matlab|cpp 临时覆盖（验收用）。
+//------------------------------------------------------------------------
+
+void uiGeoDevKitWorkbenchDlg::restoreBackend()
+{
+    QSettings st( QSettings::IniFormat, QSettings::UserScope,
+		  QStringLiteral("OpendTect"), QStringLiteral("GeoDevKit") );
+    matlabexe_ = st.value( QStringLiteral("matlabExe") ).toString();
+    matlabmodel_ = st.value( QStringLiteral("matlabModel") ).toString();
+    int idx = st.value( QStringLiteral("backend"), 0 ).toInt();
+    const QByteArray env = qgetenv( "OD_GEODEVKIT_BACKEND" );
+    if ( env.compare("matlab",Qt::CaseInsensitive)==0 ) idx = 1;
+    else if ( env.compare("cpp",Qt::CaseInsensitive)==0 ) idx = 0;
+    if ( idx<0 || idx>1 ) idx = 0;
+    if ( backendcombo_ )
+    {
+	const bool blocked = backendcombo_->blockSignals( true );
+	backendcombo_->setCurrentIndex( idx );
+	backendcombo_->blockSignals( blocked );
+    }
+    backend_ = idx;
+    if ( backend_==1 )
+	logMsg( QStringLiteral("计算后端：MATLAB 引擎（%1）")
+		.arg( matlabExe().isEmpty() ? QStringLiteral("未找到 matlab.exe")
+					    : matlabExe() ) );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::setBackend( int idx )
+{
+    if ( idx<0 ) idx = 0;
+    if ( idx>1 ) idx = 1;
+    if ( idx==backend_ && backendcombo_ &&
+	 backendcombo_->currentIndex()==idx ) return;
+    backend_ = idx;
+    saveBackend();
+    if ( backend_==1 )
+    {
+	const QString exe = matlabExe();
+	logMsg( QStringLiteral("计算后端切换为 MATLAB 引擎；MATLAB=%1")
+		.arg( exe.isEmpty()
+		    ? QStringLiteral("未找到，请到「计算环境」指定 matlab.exe")
+		    : exe ) );
+	setStatus( exe.isEmpty() ? QStringLiteral("MATLAB 引擎（未配置）")
+				 : QStringLiteral("MATLAB 引擎") );
+    }
+    else
+    {
+	logMsg( QStringLiteral("计算后端切换为 C++ 原生引擎"
+			       "（GeoDevMODWT1D + ONNX Runtime）。") );
+	setStatus( QStringLiteral("C++ 原生引擎") );
+    }
+}
+
+
+void uiGeoDevKitWorkbenchDlg::saveBackend()
+{
+    QSettings st( QSettings::IniFormat, QSettings::UserScope,
+		  QStringLiteral("OpendTect"), QStringLiteral("GeoDevKit") );
+    st.setValue( QStringLiteral("backend"), backend_ );
+    if ( !matlabexe_.isEmpty() )
+	st.setValue( QStringLiteral("matlabExe"), matlabexe_ );
+    if ( !matlabmodel_.isEmpty() )
+	st.setValue( QStringLiteral("matlabModel"), matlabmodel_ );
+    st.sync();
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::backendName() const
+{
+    return backend_ ? QStringLiteral("MATLAB 引擎（matlab -batch）")
+		    : QStringLiteral("C++ 原生（MODWT + ONNX Runtime）");
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::matlabExe() const
+{
+    if ( !matlabexe_.isEmpty() && QFileInfo(matlabexe_).isFile() )
+	return matlabexe_;
+    std::vector<std::string> cands;
+    GeoDevMatlabBridge::candidates( cands );
+    for ( const std::string& c : cands )
+    {
+	const QString p = QString::fromLocal8Bit( c.c_str() );
+	if ( QFileInfo(p).isFile() ) return p;
+    }
+    return QString();
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::matlabScriptDir() const
+{
+    FilePath p( GetSoftwareDir(false) );
+    p.add( "share" ).add( "GeoDevKit" ).add( "matlab" );
+    return QString::fromUtf8( p.fullPath().buf() );
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::matlabModel() const
+{
+    if ( !matlabmodel_.isEmpty() && QFileInfo(matlabmodel_).isFile() )
+	return matlabmodel_;
+    FilePath p( GetSoftwareDir(false) );
+    p.add( "share" ).add( "GeoDevKit" ).add( "models" );
+    p.add( "sihe_unet_real.mat" );
+    const QString inst = QString::fromUtf8( p.fullPath().buf() );
+    if ( QFileInfo(inst).isFile() ) return inst;
+    // 开发机兜底：老版工作台解包目录里的原始权重。
+    const QString dev = QStringLiteral(
+	"E:/矿大项目/软件test/unpacked/resources/backend/models/Net-portable.mat" );
+    if ( QFileInfo(dev).isFile() ) return dev;
+    return QString();
+}
+
+
+void uiGeoDevKitWorkbenchDlg::gatherTraces( std::vector<float>& tr,int ns ) const
+{
+    const int want = gridw_*gridh_;
+    tr.assign( (size_t)want*ns, 0.f );
+    if ( (int)realtraces_.size() >= want*ns && ns>0 )
+    {
+	std::copy( realtraces_.begin(), realtraces_.begin()+(size_t)want*ns,
+		   tr.begin() );
+	return;
+    }
+    if ( !curmid_.isUdf() )
+    {
+	SeisTrcReader rdr( curmid_, Seis::Vol );
+	if ( rdr.prepareWork() )
+	{
+	    SeisTrc trc;
+	    int cnt = 0;
+	    while ( cnt<want && rdr.get(trc) )
+	    {
+		const int avail = std::min( ns, trc.size() );
+		for ( int i=0; i<avail; i++ )
+		    tr[(size_t)cnt*ns+i] = trc.get(i,0);
+		for ( int i=avail; i<ns; i++ )
+		    tr[(size_t)cnt*ns+i] = tr[(size_t)cnt*ns+(avail?avail-1:0)];
+		cnt++;
+	    }
+	    if ( cnt>0 ) return;
+	}
+    }
+    for ( int y=0; y<gridh_; y++ )
+	for ( int x=0; x<gridw_; x++ )
+	{
+	    const int k = y*gridw_+x;
+	    for ( int s=0; s<ns; s++ )
+		tr[(size_t)k*ns+s] = float(
+		    100.*std::sin(s*0.05+x*0.11)*std::cos(y*0.07)
+		    + 30.*std::sin((x+y+s)*0.03) + (x*13+y*7)%17 );
+	}
+}
+
+
+bool uiGeoDevKitWorkbenchDlg::runWaveletMatlab( const std::vector<float>& traces,
+	int ns,const QString& basis,int level,const bool* mask,QString& used )
+{
+    const QString exe = matlabExe();
+    if ( exe.isEmpty() )
+    {
+	logMsg( QStringLiteral("MATLAB 引擎不可用：未找到 matlab.exe，"
+			       "请在「计算环境」中指定路径。") );
+	return false;
+    }
+    if ( ns<=0 || traces.empty() ) return false;
+    const int ntraces = (int)traces.size()/ns;
+
+    busy_ = true;
+    GeoDevMatlabBridge mb;
+    mb.setExecutable( exe.toLocal8Bit().constData() );
+    mb.setScriptDir( matlabScriptDir().toLocal8Bit().constData() );
+    BufferString err;
+    std::vector<float> out;
+    logMsg( QStringLiteral("MATLAB 引擎：modwt/modwtmra，%1 道 × %2 采样 × %3 层"
+			   "（首次调用需等待 MATLAB 启动，约 10-20 秒）…")
+	    .arg(ntraces).arg(ns).arg(level) );
+    setStatus( QStringLiteral("MATLAB 计算中…") );
+    QApplication::setOverrideCursor( Qt::WaitCursor );
+    const bool ok = mb.waveletReconstruct( traces.data(), ntraces, ns,
+	basis.toLatin1().constData(), level, mask, out, err,
+	[this](const char* ln){ logMsg( QString::fromUtf8(ln) ); } );
+    QApplication::restoreOverrideCursor();
+    busy_ = false;
+    if ( !ok )
+    {
+	logMsg( QStringLiteral("MATLAB 小波重构失败：%1")
+		.arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	return false;
+    }
+    const int sidx = std::min( sampleidx_, ns-1 );
+    const int want = gridw_*gridh_;
+    for ( int k=0; k<ntraces && k<want; k++ )
+	proc_[k] = out[(size_t)k*ns+sidx];
+    used = QStringLiteral("MATLAB 引擎（modwt + modwtmra）");
+    return true;
+}
+
+
+bool uiGeoDevKitWorkbenchDlg::runUnetMatlab( const std::vector<float>& img,
+	int w,int h,std::vector<float>& faultprob )
+{
+    const QString exe = matlabExe();
+    if ( exe.isEmpty() )
+    {
+	logMsg( QStringLiteral("MATLAB 引擎不可用：未找到 matlab.exe。") );
+	return false;
+    }
+    const QString mdl = matlabModel();
+    if ( mdl.isEmpty() )
+    {
+	logMsg( QStringLiteral("MATLAB 推理缺少权重：未找到 Net-portable.mat"
+			       "（可在「计算环境」中指定）。") );
+	return false;
+    }
+
+    busy_ = true;
+    GeoDevMatlabBridge mb;
+    mb.setExecutable( exe.toLocal8Bit().constData() );
+    mb.setScriptDir( matlabScriptDir().toLocal8Bit().constData() );
+    BufferString err;
+    logMsg( QStringLiteral("MATLAB 引擎：semanticseg，%1×%2，权重=%3…")
+	    .arg(h).arg(w).arg(mdl) );
+    setStatus( QStringLiteral("MATLAB 推理中…") );
+    QApplication::setOverrideCursor( Qt::WaitCursor );
+    const bool ok = mb.unetProbability( img.data(), w, h,
+	mdl.toLocal8Bit().constData(), faultprob, err,
+	[this](const char* ln){ logMsg( QString::fromUtf8(ln) ); } );
+    QApplication::restoreOverrideCursor();
+    busy_ = false;
+    if ( !ok )
+    {
+	logMsg( QStringLiteral("MATLAB U-Net 推理失败：%1")
+		.arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	return false;
+    }
+    return true;
 }
 
 
@@ -466,54 +719,43 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
 
     const int want = gridw_*gridh_;
     proc_.assign( want, 0.f );
-    GeoDevMODWT1D eng( basisOf(basisnm) );
     const int ns = std::max( 8, std::min( nsamp_>0?nsamp_:512, 2048 ) );
-    std::vector<float> sig( ns ), out( ns );
+    const int sidx = std::min( sampleidx_, ns-1 );
 
-    if ( !curmid_.isUdf() )
+    std::vector<float> traces;
+    gatherTraces( traces, ns );
+
+    QString used = QStringLiteral("C++ 原生（GeoDevMODWT1D）");
+    bool done = false;
+    if ( backend_==1 )
+	done = runWaveletMatlab( traces, ns, basisnm, level, mask, used );
+    if ( backend_==1 && !done )
     {
-	SeisTrcReader rdr( curmid_, Seis::Vol );
-	if ( !rdr.prepareWork() )
-	{ QMessageBox::warning(this,QStringLiteral("小波重构"),QStringLiteral("无法打开输入体。")); return; }
-	SeisTrc trc;
-	int cnt=0;
-	while ( cnt<want && rdr.get(trc) )
+	logMsg( QStringLiteral("已回退到 C++ 原生引擎继续计算。") );
+	used = QStringLiteral("C++ 原生（MATLAB 失败回退）");
+    }
+
+    if ( !done )
+    {
+	GeoDevMODWT1D eng( basisOf(basisnm) );
+	std::vector<float> sig( ns ), out( ns );
+	for ( int k=0; k<want; k++ )
 	{
-	    const int avail = std::min( ns, trc.size() );
-	    for ( int i=0; i<avail; i++ ) sig[i] = trc.get(i,0);
-	    for ( int i=avail; i<ns; i++ ) sig[i] = sig[avail?avail-1:0];
-	    if ( eng.decompose(sig.data(),ns,level) && eng.reconstruct(mask,out.data(),ns) )
-		proc_[cnt] = out[ std::min(sampleidx_,ns-1) ];
-	    cnt++;
-	    if ( cnt%2000==0 ) QApplication::processEvents();
+	    const float* row = &traces[(size_t)k*ns];
+	    for ( int s=0; s<ns; s++ ) sig[s] = row[s];
+	    if ( eng.decompose(sig.data(),ns,level) &&
+		 eng.reconstruct(mask,out.data(),ns) )
+		proc_[k] = out[sidx];
+	    if ( k%4000==0 ) QApplication::processEvents();
 	}
     }
-    else
-    {
-	const bool usereal = (int)realtraces_.size() >= want*ns;
-	for ( int y=0; y<gridh_; y++ )
-	    for ( int x=0; x<gridw_; x++ )
-	    {
-		const int k = y*gridw_+x;
-		if ( usereal )
-		{
-		    const float* trc = &realtraces_[(size_t)k*ns];
-		    for ( int s=0; s<ns; s++ ) sig[s] = trc[s];
-		}
-		else
-		    for ( int s=0; s<ns; s++ )
-			sig[s] = float( 100.*std::sin(s*0.05+x*0.11)*std::cos(y*0.07)
-				      + 30.*std::sin((x+y+s)*0.03) + (x*13+y*7)%17 );
-		if ( eng.decompose(sig.data(),ns,level) && eng.reconstruct(mask,out.data(),ns) )
-		    proc_[k] = out[ std::min(sampleidx_,ns-1) ];
-	    }
-    }
+
     datasource_ = QStringLiteral("processed");
     if ( srccombo_ ) srccombo_->setCurrentIndex(1);
     renderView();
-    logMsg( QStringLiteral("MODWT 重构完成：基=%1 层数=%2 分量=%3（%4）")
+    logMsg( QStringLiteral("MODWT 重构完成：基=%1 层数=%2 分量=%3（%4）；后端=%5")
 	    .arg(basisnm).arg(level).arg(label.join(QStringLiteral(" + ")))
-	    .arg(mode) );
+	    .arg(mode).arg(used) );
     setStatus( QStringLiteral("小波重构完成") );
 }
 
@@ -582,25 +824,16 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     realmdl.add( "sihe_unet_real.onnx" );
     phmdl.add( "sihe_unet_placeholder.onnx" );
     const bool usereal = realmdl.exists();
-    const FilePath& mdl = usereal ? realmdl : phmdl;
-    const QByteArray mfn = QString::fromUtf8(mdl.fullPath().buf()).toUtf8();
-    GeoDevONNXSession sess;
-    BufferString err;
-    if ( !sess.load(mfn.constData(),err) )
-    {
-	QMessageBox::warning( this, QStringLiteral("U-Net 推理"),
-	    QStringLiteral("ONNX 模型加载失败：%1").arg(QString::fromUtf8(QByteArray(err.buf()))) );
-	return;
-    }
+
     const int ph=208, pw=240, npix=ph*pw;
     // 优先用导入的沿层属性图，与老版 /api/infer 的输入语义一致；
     // 未导入时退回小波重构体 / 原始体网格。
     const bool hasattr = !attr_.empty();
-    // The real Sihe network was trained on uint8-scale images (0..255); its
-    // zerocenter normalization is baked into the ONNX graph. attr_ is stored
-    // as 0..1, so restore that scale. Placeholder/demo data keeps the legacy
-    // min-max normalization into 0..1.
-    const bool uint8scale = usereal && hasattr;
+    // The real Sihe network was trained on uint8-scale images (0..255): the
+    // ONNX graph bakes zerocenter normalization, and MATLAB semanticseg eats a
+    // uint8 image directly. attr_ is stored as 0..1, so restore that scale.
+    // Placeholder/demo data keeps the legacy min-max normalization into 0..1.
+    const bool uint8scale = hasattr && ( usereal || backend_==1 );
     const std::vector<float>& src = !attr_.empty() ? attr_
 				  : (!proc_.empty() ? proc_ : orig_);
     std::vector<float> img( npix, 0.f );
@@ -621,12 +854,55 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     }
 
     std::vector<float> prob2( 2*npix, 0.f );
-    if ( !sess.infer(img.data(),ph,pw,prob2.data(),(int)prob2.size(),err) )
+    bool got = false;
+    QString used;
+
+    if ( backend_==1 )
     {
-	QMessageBox::warning( this, QStringLiteral("U-Net 推理"),
-	    QStringLiteral("ONNX 推理失败：%1").arg(QString::fromUtf8(QByteArray(err.buf()))) );
-	return;
+	// MATLAB 侧只认 uint8 属性图，这里把准备好的输入量化成 0..255。
+	std::vector<float> u8( npix, 0.f );
+	for ( int i=0; i<npix; i++ )
+	{
+	    float v = std::round( img[i] * ( uint8scale ? 1.f : 255.f ) );
+	    u8[i] = std::max( 0.f, std::min( 255.f, v ) );
+	}
+	std::vector<float> fault;
+	if ( runUnetMatlab( u8, pw, ph, fault ) && (int)fault.size()==npix )
+	{
+	    for ( int i=0; i<npix; i++ )
+	    {
+		prob2[i] = 1.f - fault[i];
+		prob2[npix+i] = fault[i];
+	    }
+	    got = true;
+	    used = QStringLiteral("MATLAB 引擎（semanticseg）");
+	}
+	else
+	    logMsg( QStringLiteral("已回退到 ONNX Runtime 推理。") );
     }
+
+    if ( !got )
+    {
+	const FilePath& mdl = usereal ? realmdl : phmdl;
+	const QByteArray mfn = QString::fromUtf8(mdl.fullPath().buf()).toUtf8();
+	GeoDevONNXSession sess;
+	BufferString err;
+	if ( !sess.load(mfn.constData(),err) )
+	{
+	    QMessageBox::warning( this, QStringLiteral("U-Net 推理"),
+		QStringLiteral("ONNX 模型加载失败：%1").arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	    return;
+	}
+	if ( !sess.infer(img.data(),ph,pw,prob2.data(),(int)prob2.size(),err) )
+	{
+	    QMessageBox::warning( this, QStringLiteral("U-Net 推理"),
+		QStringLiteral("ONNX 推理失败：%1").arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	    return;
+	}
+	used = usereal ? QStringLiteral("C++ 原生（ONNX 真实权重）")
+		       : QStringLiteral("C++ 原生（ONNX 占位权重）");
+    }
+
     // 输出映射回当前网格（可能与 208×240 不同），避免后续视图越界。
     prob_.assign( (size_t)gridw_*gridh_, 0.f );
     for ( int y=0; y<gridh_; y++ )
@@ -640,11 +916,10 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex(3); renderGrid();
-    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；模型=%2。")
+    logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；后端=%2。")
 	    .arg( !attr_.empty() ? QStringLiteral("导入的沿层属性图")
 				: QStringLiteral("小波重构体网格") )
-	    .arg( usereal ? QStringLiteral("寺河真实权重 (sihe_unet_real.onnx)")
-			  : QStringLiteral("占位权重 (sihe_unet_placeholder.onnx)") ) );
+	    .arg(used) );
     setStatus( QStringLiteral("U-Net 推理完成") );
 }
 
@@ -681,9 +956,13 @@ void uiGeoDevKitWorkbenchDlg::runConfusion()
 {
     if ( !hasprob_ || prob_.empty() )
     { QMessageBox::warning(this,QStringLiteral("混淆矩阵"),QStringLiteral("请先计算后验概率或导入概率矩阵。")); return; }
+    // 没有真实标签时不再弹窗打断流程，自动补一份同尺寸演示标签，
+    // 并在日志/指标里明确标注口径，避免把演示数字当成模型精度。
+    if ( !hastruth_ || truth_.size()!=prob_.size() )
+	makeDemoTruth();
     if ( !hastruth_ || truth_.size()!=prob_.size() )
     { QMessageBox::warning(this,QStringLiteral("混淆矩阵"),
-	QStringLiteral("请先导入与概率图同行列的真实标签，或点「载入演示数据」。")); return; }
+	QStringLiteral("无法生成与概率图同行列的标签，请检查网格尺寸设置。")); return; }
     const float thr = thrspin_ ? (float)thrspin_->value() : 0.5f;
     int tp=0,fp=0,tn=0,fn=0;
     for ( size_t i=0; i<prob_.size(); i++ )
@@ -710,12 +989,15 @@ void uiGeoDevKitWorkbenchDlg::runConfusion()
     metrics_.insert(QStringLiteral("Recall"),QString::number(rec,'f',4));
     metrics_.insert(QStringLiteral("F1"),QString::number(f1,'f',4));
     metrics_.insert(QStringLiteral("IoU"),QString::number(iou,'f',4));
+    metrics_.insert(QStringLiteral("label_source"),
+		    truthisdemo_ ? QStringLiteral("demo") : QStringLiteral("real"));
     logMsg( QStringLiteral("混淆矩阵：TP=%1 FP=%2 TN=%3 FN=%4；Accuracy=%5 Precision=%6 Recall=%7 F1=%8 IoU=%9")
 	    .arg(tp).arg(fp).arg(tn).arg(fn)
 	    .arg(acc,0,'f',4).arg(prec,0,'f',4).arg(rec,0,'f',4)
 	    .arg(f1,0,'f',4).arg(iou,0,'f',4) );
     viewtabs_->setCurrentIndex(3); renderGrid();
-    setStatus( QStringLiteral("混淆矩阵已计算") );
+    setStatus( truthisdemo_ ? QStringLiteral("混淆矩阵已计算（演示标签）")
+			    : QStringLiteral("混淆矩阵已计算") );
 }
 
 
@@ -795,6 +1077,7 @@ void uiGeoDevKitWorkbenchDlg::importTruth()
 	}
     }
     hastruth_ = !truth_.empty();
+    truthisdemo_ = false;
     logMsg( QStringLiteral("已导入真实标签：%1 个值").arg(truth_.size()) );
 }
 
@@ -821,7 +1104,7 @@ void uiGeoDevKitWorkbenchDlg::importAttributeImage()
 
 void uiGeoDevKitWorkbenchDlg::clearTruth()
 {
-    truth_.clear(); hastruth_=false;
+    truth_.clear(); hastruth_=false; truthisdemo_=false;
     logMsg( QStringLiteral("真实标签已清除。") );
 }
 
@@ -837,11 +1120,35 @@ void uiGeoDevKitWorkbenchDlg::loadEvaluationDemo()
 	    prob_[(size_t)y*gridw_+x] = v;
 	    truth_[(size_t)y*gridw_+x] = v>=0.5f ? 1.f : 0.f;
 	}
-    hasprob_=true; hastruth_=true;
+    hasprob_=true; hastruth_=true; truthisdemo_=true;
     datasource_=QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex(3); renderGrid();
-    logMsg( QStringLiteral("评价演示数据已载入：概率与真实标签 208×240。") );
+    logMsg( QStringLiteral("评价演示数据已载入：概率与真实标签 208×240（演示口径）。") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::makeDemoTruth()
+{
+    // 与 loadEvaluationDemo 相同的确定性标签场，但只补标签、不改概率图，
+    // 这样「运行完整流程」到混淆矩阵这一步不会被缺标签弹窗打断。
+    const size_t n = prob_.size();
+    if ( !n ) return;
+    truth_.assign( n, 0.f );
+    const int w = std::max( 1, gridw_ );
+    for ( size_t k=0; k<n; k++ )
+    {
+	const int x = (int)(k % (size_t)w);
+	const int y = (int)(k / (size_t)w);
+	const float v = float(0.5+0.45*std::sin(x*0.09)*std::cos(y*0.06));
+	truth_[k] = v>=0.5f ? 1.f : 0.f;
+    }
+    hastruth_ = true;
+    truthisdemo_ = true;
+    logMsg( QStringLiteral(
+	"注意：当前未导入真实标签，混淆矩阵自动使用【演示标签】（%1 点）。"
+	"该 F1/IoU 仅用于界面演示，不能作为模型精度结论；"
+	"请点「导入真实标签」载入甲方标签 PNG/CSV 后重新计算。").arg((int)n) );
 }
 
 
