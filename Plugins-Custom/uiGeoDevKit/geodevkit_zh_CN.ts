@@ -4,8 +4,8 @@
 <context>
     <name>uiGeoDevKitMgr</name>
     <message>
-        <source>Seismic Interpretation Workbench (Sihe)...</source>
-        <translation>地震解释工作台（寺河）...</translation>
+        <source>Seismic Interpretation Workbench...</source>
+        <translation>地震解释工作台...</translation>
     </message>
     <message>
         <source>Mine GPR Radar Data Import...</source>
@@ -84,16 +84,16 @@
         <translation>三维地震体小波分解...</translation>
     </message>
     <message>
-        <source>3D Volume MODWT Reconstruction (Sihe)...</source>
-        <translation>三维地震体 MODWT 重构（寺河算法）...</translation>
+        <source>3D Volume MODWT Reconstruction...</source>
+        <translation>三维地震体 MODWT 重构...</translation>
     </message>
     <message>
         <source>Multi-volume PCA Ranking...</source>
         <translation>多体 PCA 分量判优...</translation>
     </message>
     <message>
-        <source>Sihe U-Net ONNX Inference...</source>
-        <translation>寺河 U-Net ONNX 推理...</translation>
+        <source>U-Net ONNX Inference...</source>
+        <translation>U-Net ONNX 推理...</translation>
     </message>
     <message>
         <source>Machine Learning</source>
@@ -1224,8 +1224,8 @@ The real algorithm backend will be added in P3 after the client confirms:/n  D1 
         <translation>三维地震体 MODWT 重构</translation>
     </message>
     <message>
-        <source>Sihe workbench a-trous MODWT: select MRA bands to reconstruct</source>
-        <translation>寺河工作台 à trous MODWT：选择要重构的多分辨率分量</translation>
+        <source>Workbench a-trous MODWT: select MRA bands to reconstruct</source>
+        <translation>工作台 à trous MODWT：选择要重构的多分辨率分量</translation>
     </message>
     <message>
         <source>Input 3D seismic volume</source>
@@ -1311,8 +1311,8 @@ The real algorithm backend will be added in P3 after the client confirms:/n  D1 
 <context>
     <name>uiGeoDevKitONNXDlg</name>
     <message>
-        <source>Sihe U-Net ONNX Inference</source>
-        <translation>寺河 U-Net ONNX 推理</translation>
+        <source>U-Net ONNX Inference</source>
+        <translation>U-Net ONNX 推理</translation>
     </message>
     <message>
         <source>C++ ONNX Runtime pipeline - placeholder weights unless replaced</source>

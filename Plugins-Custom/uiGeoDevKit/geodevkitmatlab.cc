@@ -128,7 +128,7 @@ bool GeoDevMatlabBridge::prepare( BufferString& err ) const
 
 bool GeoDevMatlabBridge::exec( const char* const* args,int nargs,
 			       BufferString& out,int timeoutms,
-			       const Progress& onLine ) const
+			       const Progress& onLine,const Abort& abort ) const
 {
     out.setEmpty();
     QStringList sl;
@@ -165,6 +165,15 @@ bool GeoDevMatlabBridge::exec( const char* const* args,int nargs,
 			onLine( QString::fromLocal8Bit(ln).trimmed().toUtf8()
 				.constData() );
 	    }
+	}
+	if ( abort && abort() )
+	{
+	    p.kill();
+	    p.waitForFinished( 5000 );
+	    buf += p.readAll();
+	    out = buf.constData();
+	    setErr( out, QStringLiteral("用户中止了 MATLAB 计算。") );
+	    return false;
 	}
 	if ( timer.elapsed()>timeoutms )
 	{
@@ -408,5 +417,53 @@ bool GeoDevMatlabBridge::unetProbability( const float* img,int w,int h,
 			    .arg((int)i) );
 	    return false;
 	}
+    return true;
+}
+
+
+bool GeoDevMatlabBridge::trainUnet( const char* imgdir,const char* labdir,
+	const char* basemodel,const char* outmodel,
+	int epochs,int batch,double lr,int validation,
+	const char* initmode,const char* pairing,const char* reportfile,
+	BufferString& err,const Progress& prog,const Abort& abort )
+{
+    if ( !prepare(err) ) return false;
+    const QString dir = makeWorkDir();
+    workdir_ = dir.toLocal8Bit().constData();
+
+    const QString report = reportfile && *reportfile
+	? QString::fromLocal8Bit(reportfile)
+	: dir + QStringLiteral("/gdk_train_report.json");
+
+    const QString code = QStringLiteral(
+	"addpath('%1'); geodevkit_train('%2','%3','%4','%5',"
+	"%6,%7,%8,%9,'%10','%11','%12');" )
+	.arg( matlabQuote(QString::fromLocal8Bit(scriptdir_.buf())),
+	      matlabQuote(QString::fromLocal8Bit(imgdir?imgdir:"")),
+	      matlabQuote(QString::fromLocal8Bit(labdir?labdir:"")),
+	      matlabQuote(QString::fromLocal8Bit(basemodel?basemodel:"")),
+	      matlabQuote(QString::fromLocal8Bit(outmodel?outmodel:"")) )
+	.arg( epochs ).arg( batch )
+	.arg( QString::number(lr,'g',8) ).arg( validation )
+	.arg( QString::fromLatin1(initmode?initmode:"finetune") )
+	.arg( QString::fromLatin1(pairing?pairing:"name") )
+	.arg( matlabQuote(report) );
+
+    const QByteArray c = code.toLocal8Bit();
+    const char* args[] = { "-batch", c.constData() };
+    BufferString log;
+    // 训练可长可短；留 4 小时上限，实际由 abort 回调控制"停止训练"。
+    const bool ok = exec( args,2,log,14400000,prog,abort );
+    if ( !ok )
+    {
+	setErr( err, QStringLiteral("MATLAB 训练失败或中止。输出：\n%1")
+			.arg(QString::fromLocal8Bit(log.buf())) );
+	return false;
+    }
+    if ( !QFileInfo(report).isFile() )
+    {
+	setErr( err, QStringLiteral("训练未写出报告：%1").arg(report) );
+	return false;
+    }
     return true;
 }

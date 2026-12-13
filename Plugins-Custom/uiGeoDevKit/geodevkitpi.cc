@@ -136,7 +136,7 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     // 后续 P1/P2/P3 的向导动作统一加进这个子菜单，避免污染主菜单。
     uiMenu* mnu = new uiMenu( tr("Geological Interpretation Toolkit") );
     mnu->insertAction( new uiAction(
-		tr("Seismic Interpretation Workbench (Sihe)..."),
+		tr("Seismic Interpretation Workbench..."),
 		mCB(this,uiGeoDevKitMgr,showWorkbenchDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Mine GPR Radar Data Import..."),
@@ -176,13 +176,13 @@ void uiGeoDevKitMgr::dTectMenuChanged()
 		tr("3D Volume DWT Decomposition..."),
 		mCB(this,uiGeoDevKitMgr,showDWTDlg) ) );
     mnu->insertAction( new uiAction(
-		tr("3D Volume MODWT Reconstruction (Sihe)..."),
+		tr("3D Volume MODWT Reconstruction..."),
 		mCB(this,uiGeoDevKitMgr,showMODWTDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Multi-volume PCA Ranking..."),
 		mCB(this,uiGeoDevKitMgr,showPCADlg) ) );
     mnu->insertAction( new uiAction(
-		tr("Sihe U-Net ONNX Inference..."),
+		tr("U-Net ONNX Inference..."),
 		mCB(this,uiGeoDevKitMgr,showONNXDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("About This Toolkit..."),

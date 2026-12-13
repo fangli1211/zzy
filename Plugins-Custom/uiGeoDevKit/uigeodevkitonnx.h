@@ -3,7 +3,7 @@
 /*+
 ________________________________________________________________________
 
- Sihe U-Net ONNX inference wizard (C++ native runtime).
+ U-Net ONNX inference wizard (C++ native runtime).
 ________________________________________________________________________
 -*/
 

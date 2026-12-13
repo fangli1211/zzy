@@ -36,6 +36,7 @@ set( OD_MODULE_SOURCES
     uigeodevkitattrib.cc
     geodevkitonnx.cc
     uigeodevkitonnx.cc
+    geodevkittrain.cc
     geodevkitmatlab.cc
     geodevkitjulia.cc
     uigeodevkitfomo.cc
@@ -70,6 +71,7 @@ set( OD_MODULE_INCFILES
     uigeodevkitattrib.h
     geodevkitonnx.h
     uigeodevkitonnx.h
+    geodevkittrain.h
     geodevkitmatlab.h
     geodevkitjulia.h
     uigeodevkitfomo.h
@@ -167,6 +169,13 @@ install( FILES
 install( FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_placeholder.onnx"
     DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/models" )
+
+# Built-in prediction sample (attribute PNG + matching label PNG), mirroring
+# the reference workbench's "内置预测样例" button. The workbench loads these
+# from <software>/share/GeoDevKit/samples on demand.
+install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/samples/"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/samples"
+         FILES_MATCHING PATTERN "*.png" )
 
 # The real Sihe weights are customer assets and are intentionally NOT
 # committed to the repository. If present locally, install them as well;

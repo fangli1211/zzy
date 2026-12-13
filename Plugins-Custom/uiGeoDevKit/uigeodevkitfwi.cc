@@ -256,6 +256,29 @@ void uiGeoDevKitFWIDlg::buildUI()
     ml->addRow( QStringLiteral("工作目录:"), madworkdirfld_ );
     ll->addWidget( mgrp );
 
+    // Real-data checklist: shown in the previously empty left-column area so
+    // the acceptance difference (synthetic demo vs. field data) is visible.
+    QGroupBox* reqgrp = new QGroupBox( QStringLiteral("换真实炮集需补齐") );
+    QVBoxLayout* rql = new QVBoxLayout( reqgrp );
+    QLabel* reqlbl = new QLabel;
+    reqlbl->setWordWrap( true );
+    reqlbl->setText( QStringLiteral(
+	"<div style='line-height:150%;'>"
+	"<b>真实数据反演输入</b><br>"
+	"1. 观测炮集：按炮组织的 SEG-Y / RSF / f32<br>"
+	"2. 观测系统：炮/检坐标、高程、偏移距（SPS/道头）<br>"
+	"3. 震源子波：主频/延迟或实测子波<br>"
+	"4. 初始速度模型 Vp(x,z)：速度分析 / 层析 / 井资料生成<br>"
+	"5. 网格与采集参数：nx/nz、dx/dz、nt/dt、边界<br>"
+	"6. 单位、时深域、静校正基准面<br><br>"
+	"注：当前演示用合成观测；真实反演不需要真值模型。"
+	"</div>" ) );
+    reqlbl->setStyleSheet( QStringLiteral(
+	"color:#334c6b;background:#f7f9fc;border:1px solid #d7e3f5;"
+	"border-radius:6px;padding:8px;font-size:12px;" ) );
+    rql->addWidget( reqlbl );
+    ll->addWidget( reqgrp );
+
     ll->addStretch( 1 );
     split->addWidget( left );
 

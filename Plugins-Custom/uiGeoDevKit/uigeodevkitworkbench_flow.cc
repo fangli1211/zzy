@@ -12,6 +12,7 @@ ________________________________________________________________________
 #include "geodevkitmodwt.h"
 #include "geodevkitonnx.h"
 #include "geodevkitmatlab.h"
+#include "geodevkittrain.h"
 
 #include "filepath.h"
 #include "oddirs.h"
@@ -22,10 +23,15 @@ ________________________________________________________________________
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QEventLoop>
+#include <QMap>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QColor>
 #include <QImage>
 #include <QRegularExpression>
@@ -39,14 +45,53 @@ ________________________________________________________________________
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 
-static QString nodeName( const QString& type )
+QString uiGeoDevKitWorkbenchDlg::flowCardStyle( const QString& accent,
+	bool selected, const QString& status )
+{
+    QString border = selected ? QStringLiteral("#2f62bb")
+				    : QStringLiteral("#d7e2ee");
+    QString bg = selected ? QStringLiteral("#f2f7ff")
+			  : QStringLiteral("#ffffff");
+    QString hover = selected ? QStringLiteral("#e8f1ff")
+			      : QStringLiteral("#f6f9fd");
+    QString left = accent;
+    if ( status==QStringLiteral("计算中") )
+    {
+	border = QStringLiteral("#79cdb6");
+	bg = QStringLiteral("#f3fbf8");
+	hover = QStringLiteral("#eaf8f2");
+	left = QStringLiteral("#2aa17f");
+    }
+    else if ( status==QStringLiteral("执行完成") )
+    {
+	border = selected ? QStringLiteral("#2f62bb")
+			  : QStringLiteral("#bdd3e9");
+	bg = selected ? QStringLiteral("#f2f7ff")
+		      : QStringLiteral("#fbfdff");
+	hover = QStringLiteral("#f2f7ff");
+    }
+    return QStringLiteral(
+	"QPushButton{text-align:left;padding:7px 74px 7px 13px;"
+	"border:1px solid %1;border-left:4px solid %2;border-radius:8px;"
+	"background:%3;color:#334c6b;font-size:12px;}"
+	"QPushButton:hover{background:%4;}"
+	"QPushButton:checked{border:2px solid %5;border-left:4px solid %2;"
+	"background:%3;}" )
+	.arg(border).arg(left).arg(bg).arg(hover)
+	.arg(selected ? QStringLiteral("#2f62bb") : border);
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::nodeName( const QString& type ) const
 {
     if ( type==QStringLiteral("source") ) return QStringLiteral("数据体导入");
     if ( type==QStringLiteral("wavelet") ) return QStringLiteral("小波分解与重构");
@@ -60,23 +105,55 @@ static QString nodeName( const QString& type )
 }
 
 
-static QString nodeSummary( const WBNode& n )
+QString uiGeoDevKitWorkbenchDlg::nodeSummary( const WBNode& n ) const
 {
+    if ( n.type==QStringLiteral("horizon") )
+    {
+	const QString m = n.params.value(QStringLiteral("mode"),
+					  QStringLiteral("导入层位时间"));
+	if ( m==QStringLiteral("固定时间切片") || m==QStringLiteral("constant") )
+	    return QStringLiteral("固定时间切片 · %1 ms")
+		   .arg(n.params.value(QStringLiteral("time"),QStringLiteral("350")));
+	return QStringLiteral("导入层位约束");
+    }
+    if ( n.type==QStringLiteral("attributes") )
+	return QStringLiteral("%1 · %2").arg(
+	    n.params.value(QStringLiteral("attribute"),QStringLiteral("沿层振幅")),
+	    n.params.value(QStringLiteral("source"),QStringLiteral("小波重构体")) );
+    if ( n.type==QStringLiteral("unet") )
+	return QStringLiteral("%1 · 单通道 · 断层类概率")
+	    .arg(n.params.value(QStringLiteral("model"),
+				QStringLiteral("内置 U-Net")));
     if ( n.type==QStringLiteral("wavelet") )
 	return QStringLiteral("%1 · 分解 %2 层 · %3").arg(
 	    n.params.value(QStringLiteral("basis"),QStringLiteral("db4")),
-	    n.params.value(QStringLiteral("level"),QStringLiteral("5")),
+	    n.params.value(QStringLiteral("level"),QStringLiteral("4")),
 	    n.params.value(QStringLiteral("mode"),QStringLiteral("single")) );
-    if ( n.type==QStringLiteral("attributes") )
-	return QStringLiteral("%1 · %2").arg(
-	    n.params.value(QStringLiteral("attribute"),QStringLiteral("振幅")),
-	    n.params.value(QStringLiteral("source"),QStringLiteral("小波重构体")) );
-    if ( n.type==QStringLiteral("unet") )
-	return QStringLiteral("阈值 %1").arg(
-	    n.params.value(QStringLiteral("threshold"),QStringLiteral("0.5")) );
     if ( n.type==QStringLiteral("confusion") )
 	return QStringLiteral("阈值 %1").arg(
 	    n.params.value(QStringLiteral("threshold"),QStringLiteral("0.5")) );
+    if ( n.type==QStringLiteral("posterior") )
+	return QStringLiteral("分级 0.5 / 0.7 / 0.9 · %1").arg(
+	    hasprob_ ? QStringLiteral("已有模型预测")
+		     : QStringLiteral("等待模型预测") );
+    if ( n.type==QStringLiteral("source") )
+    {
+	const QString fn = n.params.value(QStringLiteral("file"));
+	const QString src = n.params.value(QStringLiteral("source"),
+					   QStringLiteral("当前三维体"));
+	if ( !fn.isEmpty() )
+	{
+	    if ( gridw_>0 && gridh_>0 && nsamp_>0 )
+		return QStringLiteral("%1 · %2 × %3 × %4")
+		    .arg( QFileInfo(fn).fileName() )
+		    .arg(gridh_).arg(gridw_).arg(nsamp_);
+	    return QStringLiteral("%1 · 道头 %2/%3").arg(
+		QFileInfo(fn).fileName(),
+		n.params.value(QStringLiteral("inlbyte"),QStringLiteral("189")),
+		n.params.value(QStringLiteral("crlbyte"),QStringLiteral("193")) );
+	}
+	return src;
+    }
     return QString();
 }
 
@@ -105,18 +182,57 @@ void uiGeoDevKitWorkbenchDlg::refreshFlowList()
 	    flowhint_->setText( QStringLiteral("流程：") + names.join(QStringLiteral(" → ")) );
 	}
     }
+    // 流程节点变化后同步中间「流程图」页。延迟到事件循环再重建，
+    // 避免点击卡片时在其 clicked 信号里销毁发出者。
+    QTimer::singleShot( 0, this, [this](){ refreshFlowPage(); } );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::setNodeRunStatus( int row, const QString& status )
+{
+    if ( row<0 || row>=nodes_.size() ) return;
+    nodestatus_.resize( nodes_.size() );
+    nodestatus_[row] = status;
+    if ( !flowcards_ ) return;
+    const QList<QPushButton*> cards = flowcards_->findChildren<QPushButton*>(
+	QStringLiteral("flowNodeCard") );
+    for ( QPushButton* card : cards )
+    {
+	if ( card->property("flowRow").toInt()!=row ) continue;
+	QLabel* stlbl = card->findChild<QLabel*>( QStringLiteral("flowStatus") );
+	if ( stlbl )
+	{
+	    stlbl->setText( status );
+	    stlbl->setVisible( !status.isEmpty() );
+	    stlbl->setStyleSheet( QStringLiteral(
+		"color:%1;font-size:11px;background:transparent;" )
+		.arg( status==QStringLiteral("计算中")
+		    ? QStringLiteral("#2aa17f") : QStringLiteral("#2f62bb") ) );
+	}
+	card->setStyleSheet( flowCardStyle(
+	    card->property("flowAccent").toString(),
+	    card->isChecked(), status ) );
+    }
+}
+
+
+void uiGeoDevKitWorkbenchDlg::clearNodeRunStatuses()
+{
+    nodestatus_.resize( nodes_.size() );
+    for ( int i=0; i<nodestatus_.size(); i++ ) nodestatus_[i].clear();
 }
 
 
 void uiGeoDevKitWorkbenchDlg::addNode( const QString& type )
 {
+    pushFlowUndo();
     WBNode n; n.type = type;
     if ( type==QStringLiteral("wavelet") )
     {
 	n.params.insert( QStringLiteral("basis"), QStringLiteral("db4") );
-	n.params.insert( QStringLiteral("level"), QStringLiteral("5") );
+	n.params.insert( QStringLiteral("level"), QStringLiteral("4") );
 	n.params.insert( QStringLiteral("mode"), QStringLiteral("single") );
-	n.params.insert( QStringLiteral("band"), QStringLiteral("D3") );
+	n.params.insert( QStringLiteral("band"), QStringLiteral("D1") );
 	n.params.insert( QStringLiteral("bands"), QStringLiteral("D1,D2,A5") );
     }
     else if ( type==QStringLiteral("attributes") )
@@ -127,20 +243,33 @@ void uiGeoDevKitWorkbenchDlg::addNode( const QString& type )
     }
     else if ( type==QStringLiteral("unet") )
     {
-	n.params.insert( QStringLiteral("model"), QStringLiteral("内置寺河 U-Net (ONNX 占位)") );
+	n.params.insert( QStringLiteral("model"), QStringLiteral("内置 U-Net (ONNX 占位)") );
 	n.params.insert( QStringLiteral("threshold"), QStringLiteral("0.5") );
+	n.params.insert( QStringLiteral("input"), QStringLiteral("使用上游沿层属性") );
+	n.params.insert( QStringLiteral("scale"), QStringLiteral("自动映射") );
+	n.params.insert( QStringLiteral("validation"), QStringLiteral("20") );
     }
     else if ( type==QStringLiteral("posterior") )
 	n.params.insert( QStringLiteral("source"), QStringLiteral("U-Net 模型") );
     else if ( type==QStringLiteral("confusion") )
 	n.params.insert( QStringLiteral("threshold"), QStringLiteral("0.5") );
     else if ( type==QStringLiteral("horizon") )
-	n.params.insert( QStringLiteral("mode"), QStringLiteral("固定时间切片") );
+    {
+	n.params.insert( QStringLiteral("mode"), QStringLiteral("导入层位时间") );
+	n.params.insert( QStringLiteral("time"),
+	    QString::number(t0_+nsamp_*dt_/2.,'f',1) );
+    }
     else if ( type==QStringLiteral("source") )
+    {
 	n.params.insert( QStringLiteral("source"), QStringLiteral("当前三维体") );
+	n.params.insert( QStringLiteral("hdrread"), QStringLiteral("自动识别") );
+	n.params.insert( QStringLiteral("inlbyte"), QStringLiteral("189") );
+	n.params.insert( QStringLiteral("crlbyte"), QStringLiteral("193") );
+    }
 
     nodes_ += n;
     selnode_ = nodes_.size()-1;
+    clearNodeRunStatuses();
     refreshFlowList(); renderInspector();
     logMsg( QStringLiteral("已添加子模块：%1").arg(nodeName(type)) );
 }
@@ -149,9 +278,42 @@ void uiGeoDevKitWorkbenchDlg::addNode( const QString& type )
 void uiGeoDevKitWorkbenchDlg::removeNode()
 {
     if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+    pushFlowUndo();
     nodes_.remove( selnode_ );
     selnode_ = nodes_.size()-1;
-    refreshFlowList(); renderInspector();
+    clearNodeRunStatuses();
+    refreshFlowList();
+    QTimer::singleShot( 0, this, [this](){ renderInspector(); } );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::pushFlowUndo()
+{
+    if ( flowundo_.size()>=40 )
+    {
+	flowundo_.remove( 0 );
+	flowundosel_.remove( 0 );
+    }
+    flowundo_ += nodes_;
+    flowundosel_ += selnode_;
+    if ( inspundo_ ) inspundo_->setEnabled( true );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::undoFlowEdit()
+{
+    if ( flowundo_.isEmpty() )
+    {
+	logMsg( QStringLiteral("没有可撤销的流程编辑。") );
+	return;
+    }
+    nodes_ = flowundo_.takeLast();
+    selnode_ = flowundosel_.takeLast();
+    clearNodeRunStatuses();
+    refreshFlowList();
+    QTimer::singleShot( 0, this, [this](){ renderInspector(); } );
+    setStatus( QStringLiteral("已撤销上一步流程编辑") );
+    logMsg( QStringLiteral("流程编辑已撤销：当前 %1 个节点").arg(nodes_.size()) );
 }
 
 
@@ -173,6 +335,11 @@ void uiGeoDevKitWorkbenchDlg::selectNode( int row )
 void uiGeoDevKitWorkbenchDlg::renderInspector()
 {
     if ( !inspector_ ) return;
+    // renderInspector 会删除 inspector_ 的所有子控件；srcinfo_ 指向其中
+    // 一个 QLabel，删除后必须清空，否则后续导入再setText就是野指针崩溃。
+    srcinfo_ = nullptr;
+    inspdelete_ = nullptr;
+    inspundo_ = nullptr;
     // QLayout 析构不会删除其中的 widget，必须显式清掉，否则切换节点时
     // 新旧参数控件会叠在一起。
     delete inspector_->layout();
@@ -196,31 +363,59 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
     l->addWidget( t );
     l->addWidget( new QLabel( QStringLiteral("模块类型：%1").arg(n.type) ) );
 
+    QWidget* actrow = new QWidget;
+    QHBoxLayout* al = new QHBoxLayout( actrow );
+    al->setContentsMargins( 0,0,0,0 );
+    inspdelete_ = new QPushButton( QStringLiteral("删除此模块") );
+    inspdelete_->setEnabled( true );
+    inspundo_ = new QPushButton( QStringLiteral("撤销编辑") );
+    inspundo_->setEnabled( !flowundo_.isEmpty() );
+    al->addWidget( inspdelete_ ); al->addWidget( inspundo_ );
+    l->addWidget( actrow );
+    QObject::connect( inspdelete_, &QPushButton::clicked, this, [this](){
+	removeNode();
+    } );
+    QObject::connect( inspundo_, &QPushButton::clicked, this, [this](){
+	undoFlowEdit();
+    } );
+
     auto bindCombo = [this,l]( QComboBox* c,const QString& key ){
 	l->addWidget( c );
 	QObject::connect( c, QOverload<int>::of(&QComboBox::currentIndexChanged),
 	    this, [this,c,key](int){
-	    if ( selnode_>=0 && selnode_<nodes_.size() )
-	    {
-		nodes_[selnode_].params[key] = c->currentText();
-		refreshFlowList();
-	    }
+	    if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+	    const QString v = c->currentText();
+	    if ( nodes_[selnode_].params.value(key)==v ) return;
+	    pushFlowUndo();
+	    nodes_[selnode_].params[key] = v;
+	    refreshFlowList();
+	    // 层位约束 / U-Net 数据来源会改变下面的控件集合，延后一拍重建，
+	    // 避免在当前 combo 的信号栈里删除发送者。
+	    if ( key==QStringLiteral("mode") || key==QStringLiteral("input")
+	      || key==QStringLiteral("scale") )
+		QTimer::singleShot( 0, this, [this](){ renderInspector(); } );
 	} );
     };
     auto bindSpin = [this,l]( QSpinBox* s,const QString& key ){
 	l->addWidget( s );
 	QObject::connect( s, QOverload<int>::of(&QSpinBox::valueChanged),
 	    this, [this,s,key](int){
-	    if ( selnode_>=0 && selnode_<nodes_.size() )
-		nodes_[selnode_].params[key] = QString::number(s->value());
+	    if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+	    const QString v = QString::number(s->value());
+	    if ( nodes_[selnode_].params.value(key)==v ) return;
+	    pushFlowUndo();
+	    nodes_[selnode_].params[key] = v;
 	} );
     };
     auto bindDouble = [this,l]( QDoubleSpinBox* s,const QString& key ){
 	l->addWidget( s );
 	QObject::connect( s, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
 	    this, [this,s,key](double){
-	    if ( selnode_>=0 && selnode_<nodes_.size() )
-		nodes_[selnode_].params[key] = QString::number(s->value(),'f',3);
+	    if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+	    const QString v = QString::number(s->value(),'g',6);
+	    if ( nodes_[selnode_].params.value(key)==v ) return;
+	    pushFlowUndo();
+	    nodes_[selnode_].params[key] = v;
 	} );
     };
 
@@ -233,7 +428,7 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	l->addWidget( new QLabel(QStringLiteral("小波基")) ); bindCombo(b,QStringLiteral("basis"));
 
 	QSpinBox* lev = new QSpinBox; lev->setRange(1,8);
-	lev->setValue( n.params.value(QStringLiteral("level"),QStringLiteral("5")).toInt() );
+	lev->setValue( n.params.value(QStringLiteral("level"),QStringLiteral("4")).toInt() );
 	l->addWidget( new QLabel(QStringLiteral("分解层数")) ); bindSpin(lev,QStringLiteral("level"));
 
 	QComboBox* m = new QComboBox;
@@ -243,7 +438,7 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	bindCombo(m,QStringLiteral("mode"));
 
 	QLineEdit* band = new QLineEdit(
-	    n.params.value(QStringLiteral("band"),QStringLiteral("D3")) );
+	    n.params.value(QStringLiteral("band"),QStringLiteral("D1")) );
 	l->addWidget( new QLabel(QStringLiteral("单层重构层（D1..D8 / A{level}）")) );
 	l->addWidget( band );
 	QObject::connect( band, &QLineEdit::textChanged, this, [this,band](const QString&){
@@ -256,8 +451,35 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	QObject::connect( bands, &QLineEdit::textChanged, this, [this,bands](const QString&){
 	    if ( selnode_>=0 && selnode_<nodes_.size() )
 		nodes_[selnode_].params[QStringLiteral("bands")] = bands->text(); } );
+	QWidget* wvbtnrow = new QWidget;
+	QHBoxLayout* wbl = new QHBoxLayout( wvbtnrow );
+	wbl->setContentsMargins( 0,0,0,0 );
+	QPushButton* runstep = new QPushButton( QStringLiteral("执行本步骤") );
+	QPushButton* lookrec = new QPushButton( QStringLiteral("查看重构体") );
+	wbl->addWidget( runstep ); wbl->addWidget( lookrec );
+	l->addWidget( wvbtnrow );
+	QObject::connect( runstep, &QPushButton::clicked, this, [this](){
+	    runWavelet();
+	} );
+	QObject::connect( lookrec, &QPushButton::clicked, this, [this](){
+	    if ( proc_.empty() && orig_.empty() )
+	    {
+		QMessageBox::information( this, QStringLiteral("查看重构体"),
+		    QStringLiteral("请先导入地震体，再执行小波重构。") );
+		return;
+	    }
+	    if ( proc_.empty() ) runWavelet();
+	    datasource_ = QStringLiteral("processed");
+	    if ( srccombo_ ) srccombo_->setCurrentIndex(1);
+	    viewtabs_->setCurrentIndex( TabSection );
+	    renderView();
+	    setStatus( QStringLiteral("小波重构体 · 剖面视图") );
+	} );
+
 	l->addWidget( new QLabel(QStringLiteral(
-	    "输出：MODWT 选层重构，采样位置与尺寸保持不变。")) );
+	    "输出：MODWT 选层重构，先分解到设定层数，再仅叠加选中的分量。\n"
+	    "D1..D{level} 为各层细节，A{level} 为最低层近似；\n"
+	    "采样位置与尺寸保持不变。")) );
     }
     else if ( n.type==QStringLiteral("attributes") )
     {
@@ -266,53 +488,165 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	s->setCurrentText( n.params.value(QStringLiteral("source"),QStringLiteral("小波重构体")) );
 	l->addWidget( new QLabel(QStringLiteral("输入数据体")) ); bindCombo(s,QStringLiteral("source"));
 	QComboBox* a = new QComboBox;
-	a->addItems( { QStringLiteral("振幅"),QStringLiteral("绝对振幅"),QStringLiteral("能量") } );
-	a->setCurrentText( n.params.value(QStringLiteral("attribute"),QStringLiteral("振幅")) );
+	a->addItems( { QStringLiteral("沿层振幅"),QStringLiteral("均方根振幅"),
+		       QStringLiteral("平均绝对振幅"),QStringLiteral("窗内能量"),
+		       QStringLiteral("窗内振幅方差") } );
+	QString kind = n.params.value(QStringLiteral("attribute"),QStringLiteral("沿层振幅"));
+	if ( kind==QStringLiteral("振幅") ) kind = QStringLiteral("沿层振幅");
+	else if ( kind==QStringLiteral("绝对振幅") ) kind = QStringLiteral("平均绝对振幅");
+	else if ( kind==QStringLiteral("能量") ) kind = QStringLiteral("窗内能量");
+	a->setCurrentText( kind );
 	l->addWidget( new QLabel(QStringLiteral("沿层属性")) ); bindCombo(a,QStringLiteral("attribute"));
 	QSpinBox* hw = new QSpinBox; hw->setRange(0,64);
 	hw->setValue( n.params.value(QStringLiteral("halfwindow"),QStringLiteral("3")).toInt() );
 	l->addWidget( new QLabel(QStringLiteral("时窗半宽 / 采样点")) );
 	bindSpin(hw,QStringLiteral("halfwindow"));
+	QWidget* btnrow = new QWidget;
+	QHBoxLayout* bl = new QHBoxLayout( btnrow );
+	bl->setContentsMargins( 0,0,0,0 );
+	QPushButton* run = new QPushButton( QStringLiteral("计算本步骤") );
+	QPushButton* look = new QPushButton( QStringLiteral("查看属性") );
+	bl->addWidget( run ); bl->addWidget( look );
+	l->addWidget( btnrow );
+	QObject::connect( run, &QPushButton::clicked, this, [this](){ runAttributes(); } );
+	QObject::connect( look, &QPushButton::clicked, this, [this](){ viewAttribute(); } );
+	l->addWidget( new QLabel(QStringLiteral(
+	    "沿层振幅按层位时间线性插值；其他属性在层位两侧等宽时窗内计算。"
+	    "窗内振幅方差是时间窗统计量，未作相干或倾角校正。")) );
     }
     else if ( n.type==QStringLiteral("unet") )
     {
+	QComboBox* src = new QComboBox;
+	src->addItems( { QStringLiteral("使用上游沿层属性"),
+			 QStringLiteral("自行导入 PNG 数据") } );
+	src->setCurrentText( n.params.value(QStringLiteral("input"),
+					    QStringLiteral("使用上游沿层属性")) );
+	l->addWidget( new QLabel(QStringLiteral("数据来源")) );
+	bindCombo( src, QStringLiteral("input") );
+	if ( src->currentText()==QStringLiteral("自行导入 PNG 数据") )
+	{
+	    QPushButton* pick = new QPushButton( QStringLiteral("选择训练与预测数据") );
+	    l->addWidget( pick );
+	    QObject::connect( pick, &QPushButton::clicked, this, [this](){
+		importAttributeImage(); } );
+	    // 与原软件 inspector 对齐：数据标签配对方式与训练初始化策略。
+	    QComboBox* pairing = new QComboBox;
+	    pairing->addItems( { QStringLiteral("同名匹配"),
+				 QStringLiteral("按文件名排序配对"),
+				 QStringLiteral("共用单张标签") } );
+	    const QString pairv = n.params.value(QStringLiteral("unetPairing"),
+						 QStringLiteral("同名匹配"));
+	    pairing->setCurrentText( pairv==QStringLiteral("name")
+		? QStringLiteral("同名匹配")
+		: pairv==QStringLiteral("sorted")
+		    ? QStringLiteral("按文件名排序配对")
+		    : pairv==QStringLiteral("shared")
+			? QStringLiteral("共用单张标签")
+			: (pairv==QStringLiteral("同名匹配")
+			    || pairv==QStringLiteral("按文件名排序配对")
+			    || pairv==QStringLiteral("共用单张标签")
+			    ? pairv : QStringLiteral("同名匹配")) );
+	    l->addWidget( new QLabel(QStringLiteral("数据标签配对")) );
+	    l->addWidget( pairing );
+	    QObject::connect( pairing, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, [this,pairing](int){
+		if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+		const QString t = pairing->currentText();
+		const QString v = t==QStringLiteral("同名匹配") ? QStringLiteral("name")
+		    : t==QStringLiteral("按文件名排序配对") ? QStringLiteral("sorted")
+		    : QStringLiteral("shared");
+		pushFlowUndo();
+		nodes_[selnode_].params[QStringLiteral("unetPairing")] = v;
+	    } );
+
+	    QComboBox* init = new QComboBox;
+	    init->addItems( { QStringLiteral("在当前模型上继续训练"),
+			      QStringLiteral("同结构从头训练") } );
+	    const QString initv = n.params.value(QStringLiteral("unetInitialization"),
+						 QStringLiteral("finetune"));
+	    init->setCurrentIndex( initv==QStringLiteral("scratch")
+		|| initv==QStringLiteral("同结构从头训练") ? 1 : 0 );
+	    l->addWidget( new QLabel(QStringLiteral("训练初始化")) );
+	    l->addWidget( init );
+	    QObject::connect( init, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		this, [this,init](int){
+		if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+		pushFlowUndo();
+		nodes_[selnode_].params[QStringLiteral("unetInitialization")] =
+		    init->currentIndex()==1 ? QStringLiteral("scratch")
+					    : QStringLiteral("finetune");
+	    } );
+	}
+
 	QComboBox* m = new QComboBox;
-	m->addItems( { QStringLiteral("内置寺河 U-Net (ONNX 占位)"),
+	m->addItems( { QStringLiteral("内置 U-Net（真实权重）"),
 		       QStringLiteral("自训练 / 导入模型") } );
 	m->setCurrentText( n.params.value(QStringLiteral("model")) );
-	l->addWidget( new QLabel(QStringLiteral("模型来源")) ); bindCombo(m,QStringLiteral("model"));
-	QDoubleSpinBox* thr = new QDoubleSpinBox; thr->setRange(0.,1.); thr->setSingleStep(0.01);
-	thr->setValue( n.params.value(QStringLiteral("threshold"),QStringLiteral("0.5")).toDouble() );
-	l->addWidget( new QLabel(QStringLiteral("判为断层的阈值")) );
-	bindDouble(thr,QStringLiteral("threshold"));
+	l->addWidget( new QLabel(QStringLiteral("当前模型")) );
+	bindCombo( m, QStringLiteral("model") );
+	if ( !usermodel_.isEmpty() )
+	    l->addWidget( new QLabel( QStringLiteral("已导入权重：%1")
+				      .arg(QFileInfo(usermodel_).fileName()) ) );
 
+	QComboBox* sc = new QComboBox;
+	sc->addItems( { QStringLiteral("自动映射"),QStringLiteral("固定范围") } );
+	sc->setCurrentText( n.params.value(QStringLiteral("scale"),
+					   QStringLiteral("自动映射")) );
+	l->addWidget( new QLabel(QStringLiteral("灰度映射")) );
+	bindCombo( sc, QStringLiteral("scale") );
+	if ( sc->currentText()==QStringLiteral("固定范围") )
+	{
+	    QDoubleSpinBox* lo = new QDoubleSpinBox; lo->setRange(-1e9,1e9);
+	    lo->setValue( n.params.value(QStringLiteral("scaleMin"),QStringLiteral("0")).toDouble() );
+	    l->addWidget( new QLabel(QStringLiteral("映射下限")) );
+	    bindDouble( lo, QStringLiteral("scaleMin") );
+	    QDoubleSpinBox* hi = new QDoubleSpinBox; hi->setRange(-1e9,1e9);
+	    hi->setValue( n.params.value(QStringLiteral("scaleMax"),QStringLiteral("1")).toDouble() );
+	    l->addWidget( new QLabel(QStringLiteral("映射上限")) );
+	    bindDouble( hi, QStringLiteral("scaleMax") );
+	}
+	QDoubleSpinBox* thr = new QDoubleSpinBox;
+	thr->setRange(0.,1.); thr->setSingleStep(0.01);
+	thr->setValue( n.params.value(QStringLiteral("threshold"),QStringLiteral("0.5")).toDouble() );
+	l->addWidget( new QLabel(QStringLiteral("显示阈值")) );
+	bindDouble( thr, QStringLiteral("threshold") );
+
+	QWidget* btnrow = new QWidget;
+	QHBoxLayout* bl = new QHBoxLayout( btnrow );
+	bl->setContentsMargins( 0,0,0,0 );
 	QPushButton* train = new QPushButton( QStringLiteral("开始训练") );
 	QPushButton* stop = new QPushButton( QStringLiteral("停止训练") );
-	QPushButton* pred = new QPushButton( QStringLiteral("执行预测") );
-	QPushButton* look = new QPushButton( QStringLiteral("查看预测结果") );
-	l->addWidget( train ); l->addWidget( stop ); l->addWidget( pred );
-	l->addWidget( look );
+	QPushButton* pred = new QPushButton( QStringLiteral("执行推理") );
+	QPushButton* look = new QPushButton( QStringLiteral("查看预测") );
+	bl->addWidget( train ); bl->addWidget( stop );
+	bl->addWidget( pred ); bl->addWidget( look );
+	l->addWidget( btnrow );
 	QObject::connect( train, &QPushButton::clicked, this, [this](){ runTraining(true); } );
 	QObject::connect( stop, &QPushButton::clicked, this, [this](){ runTraining(false); } );
 	QObject::connect( pred, &QPushButton::clicked, this, [this](){ runUnet(); } );
-	QObject::connect( look, &QPushButton::clicked, this, [this](){
-	    datasource_ = QStringLiteral("result");
-	    if ( srccombo_ ) srccombo_->setCurrentIndex(3);
-	    viewtabs_->setCurrentIndex(3); renderGrid();
-	} );
+	QObject::connect( look, &QPushButton::clicked, this, [this](){ viewPrediction(); } );
 
-	QSpinBox* ep = new QSpinBox; ep->setRange(1,1000);
-	ep->setValue( n.params.value(QStringLiteral("epochs"),QStringLiteral("30")).toInt() );
-	l->addWidget( new QLabel(QStringLiteral("训练参数：Epochs")) );
-	bindSpin(ep,QStringLiteral("epochs"));
-	QSpinBox* bs = new QSpinBox; bs->setRange(1,256);
-	bs->setValue( n.params.value(QStringLiteral("batch"),QStringLiteral("8")).toInt() );
-	l->addWidget( new QLabel(QStringLiteral("Batch size")) ); bindSpin(bs,QStringLiteral("batch"));
-	QDoubleSpinBox* lr = new QDoubleSpinBox; lr->setDecimals(5);
-	lr->setRange(0.00001,0.1); lr->setValue(
-	    n.params.value(QStringLiteral("lr"),QStringLiteral("0.001")).toDouble() );
-	l->addWidget( new QLabel(QStringLiteral("Learning rate")) );
-	bindDouble(lr,QStringLiteral("lr"));
+	QSpinBox* ep = new QSpinBox; ep->setRange(1,200);
+	ep->setValue( n.params.value(QStringLiteral("epochs"),QStringLiteral("10")).toInt() );
+	l->addWidget( new QLabel(QStringLiteral("训练轮数")) );
+	bindSpin( ep, QStringLiteral("epochs") );
+	QSpinBox* bs = new QSpinBox; bs->setRange(1,8);
+	bs->setValue( n.params.value(QStringLiteral("batch"),QStringLiteral("1")).toInt() );
+	l->addWidget( new QLabel(QStringLiteral("批大小")) );
+	bindSpin( bs, QStringLiteral("batch") );
+	QDoubleSpinBox* lr = new QDoubleSpinBox; lr->setDecimals(6);
+	lr->setRange(0.000001,0.01); lr->setSingleStep(0.00001);
+	lr->setValue( n.params.value(QStringLiteral("lr"),QStringLiteral("0.0001")).toDouble() );
+	l->addWidget( new QLabel(QStringLiteral("学习率")) );
+	bindDouble( lr, QStringLiteral("lr") );
+	QSpinBox* va = new QSpinBox; va->setRange(0,50);
+	va->setValue( n.params.value(QStringLiteral("validation"),QStringLiteral("20")).toInt() );
+	l->addWidget( new QLabel(QStringLiteral("验证集比例 / %")) );
+	bindSpin( va, QStringLiteral("validation") );
+	l->addWidget( new QLabel(QStringLiteral(
+	    "输入：%1。训练数据只用于训练；预测评价请在评价节点单独导入真实标签。")
+	    .arg( attr_.empty() ? QStringLiteral("等待上游沿层属性")
+				  : QStringLiteral("已就绪（%1×%2）").arg(gridw_).arg(gridh_) ) ) );
     }
     else if ( n.type==QStringLiteral("posterior") )
     {
@@ -325,11 +659,18 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	    "不可靠：0.5≤p<0.7  非断层：p<0.5") ) );
 	QPushButton* run = new QPushButton( QStringLiteral("计算后验概率") );
 	QPushButton* imp = new QPushButton( QStringLiteral("导入属性 PNG") );
-	QPushButton* imp2 = new QPushButton( QStringLiteral("导入概率 CSV") );
+	QPushButton* imp2 = new QPushButton( QStringLiteral("导入概率") );
+	QPushButton* imp3 = new QPushButton( QStringLiteral("导入真实标签") );
+	QPushButton* look = new QPushButton( QStringLiteral("查看评价结果") );
+	QPushButton* demo = new QPushButton( QStringLiteral("载入演示数据") );
 	l->addWidget( run ); l->addWidget( imp ); l->addWidget( imp2 );
+	l->addWidget( imp3 ); l->addWidget( look ); l->addWidget( demo );
 	QObject::connect( run, &QPushButton::clicked, this, [this](){ runPosterior(); } );
 	QObject::connect( imp, &QPushButton::clicked, this, [this](){ importAttributeImage(); } );
 	QObject::connect( imp2, &QPushButton::clicked, this, [this](){ importProbability(); } );
+	QObject::connect( imp3, &QPushButton::clicked, this, [this](){ importTruth(); } );
+	QObject::connect( look, &QPushButton::clicked, this, [this](){ viewEvaluation(); } );
+	QObject::connect( demo, &QPushButton::clicked, this, [this](){ loadEvaluationDemo(); } );
     }
     else if ( n.type==QStringLiteral("confusion") )
     {
@@ -339,32 +680,149 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 	l->addWidget( new QLabel(QStringLiteral("判为断层的阈值")) );
 	bindDouble(thr,QStringLiteral("threshold"));
 	QPushButton* run = new QPushButton( QStringLiteral("计算混淆矩阵") );
+	QPushButton* impa = new QPushButton( QStringLiteral("导入属性 PNG") );
 	QPushButton* imp = new QPushButton( QStringLiteral("导入真实标签") );
+	QPushButton* imp2 = new QPushButton( QStringLiteral("导入概率") );
+	QPushButton* look = new QPushButton( QStringLiteral("查看评价结果") );
 	QPushButton* clr = new QPushButton( QStringLiteral("清除标签") );
 	QPushButton* demo = new QPushButton( QStringLiteral("载入演示数据") );
-	l->addWidget( run ); l->addWidget( imp ); l->addWidget( clr ); l->addWidget( demo );
+	l->addWidget( run ); l->addWidget( impa ); l->addWidget( imp );
+	l->addWidget( imp2 ); l->addWidget( look ); l->addWidget( clr );
+	l->addWidget( demo );
 	QObject::connect( run, &QPushButton::clicked, this, [this](){ runConfusion(); } );
+	QObject::connect( impa, &QPushButton::clicked, this, [this](){ importAttributeImage(); } );
 	QObject::connect( imp, &QPushButton::clicked, this, [this](){ importTruth(); } );
+	QObject::connect( imp2, &QPushButton::clicked, this, [this](){ importProbability(); } );
+	QObject::connect( look, &QPushButton::clicked, this, [this](){ viewEvaluation(); } );
 	QObject::connect( clr, &QPushButton::clicked, this, [this](){ clearTruth(); } );
 	QObject::connect( demo, &QPushButton::clicked, this, [this](){ loadEvaluationDemo(); } );
     }
     else if ( n.type==QStringLiteral("horizon") )
     {
+	const QString mode = n.params.value(QStringLiteral("mode"),
+					   QStringLiteral("导入层位时间"));
+	const bool isconst = mode==QStringLiteral("固定时间切片")
+			  || mode==QStringLiteral("constant");
 	QComboBox* m = new QComboBox;
-	m->addItems( { QStringLiteral("固定时间切片"),QStringLiteral("导入层位") } );
-	m->setCurrentText( n.params.value(QStringLiteral("mode"),QStringLiteral("固定时间切片")) );
-	l->addWidget( new QLabel(QStringLiteral("空间约束方式")) ); bindCombo(m,QStringLiteral("mode"));
-	l->addWidget( new QLabel(QStringLiteral("层位导入使用 OpendTect 工区中的三维层位；\n"
-	    "当前实现按采样点固定切片提取沿层属性。")) );
+	m->addItems( { QStringLiteral("导入层位时间"),
+		       QStringLiteral("固定时间切片") } );
+	m->setCurrentText( isconst ? QStringLiteral("固定时间切片")
+				   : QStringLiteral("导入层位时间") );
+	l->addWidget( new QLabel(QStringLiteral("层位约束")) );
+	bindCombo( m, QStringLiteral("mode") );
+
+	if ( isconst )
+	{
+	    QDoubleSpinBox* tm = new QDoubleSpinBox;
+	    tm->setRange( 0., 100000. ); tm->setDecimals( 1 );
+	    tm->setValue( n.params.value(QStringLiteral("time"),
+		QString::number(t0_+nsamp_*dt_/2.,'f',1)).toDouble() );
+	    l->addWidget( new QLabel(QStringLiteral("时间 / ms")) );
+	    bindDouble( tm, QStringLiteral("time") );
+	}
+	else
+	{
+	    QPushButton* imp = new QPushButton(
+		QStringLiteral("导入层位 UDF / CSV / TXT") );
+	    l->addWidget( imp );
+	    QObject::connect( imp, &QPushButton::clicked, this, [this](){
+		importHorizon();
+	    } );
+	    if ( !horizon_.empty() )
+	    {
+		QPushButton* look = new QPushButton( QStringLiteral("查看层位剖面") );
+		l->addWidget( look );
+		QObject::connect( look, &QPushButton::clicked, this, [this](){
+		    previewHorizonSection();
+		} );
+	    }
+	}
+	QLabel* info = new QLabel( horizoninfo_.isEmpty()
+	    ? QStringLiteral("可直接导入带 PROFILE 文件头的三维 UDF 时间层位，"
+		"自动读取测线号、道坐标和时间。CSV / TXT 使用 Inline、Crossline、"
+		"时间（ms）三列。未覆盖的网格保持为空。")
+	    : horizoninfo_ );
+	info->setWordWrap( true );
+	info->setStyleSheet( QStringLiteral("color:#60758c;font-size:11px;") );
+	l->addWidget( info );
     }
     else if ( n.type==QStringLiteral("source") )
     {
-	l->addWidget( new QLabel( QStringLiteral("输入源：%1\n采样点：%2")
-	    .arg(n.params.value(QStringLiteral("source"),QStringLiteral("当前三维体")))
-	    .arg(sampleidx_) ) );
-	QPushButton* b = new QPushButton( QStringLiteral("打开数据") );
-	l->addWidget( b );
-	QObject::connect( b, &QPushButton::clicked, this, [this](){ pickVolume(); } );
+	// 与原软件「数据体导入」参数面板对齐：道头读取方式、Inline/Crossline
+	// 起始字节、导入 SEG-Y / 查看剖面按钮、底部道头匹配说明。
+	QComboBox* hm = new QComboBox;
+	hm->addItems( { QStringLiteral("自动识别"), QStringLiteral("手动指定") } );
+	hm->setCurrentText( n.params.value(QStringLiteral("hdrread"),
+					   QStringLiteral("自动识别")) );
+	l->addWidget( new QLabel(QStringLiteral("道头读取")) );
+	bindCombo( hm, QStringLiteral("hdrread") );
+
+	QSpinBox* ib = new QSpinBox; ib->setRange(1,240);
+	ib->setValue( n.params.value(QStringLiteral("inlbyte"),
+				      QStringLiteral("189")).toInt() );
+	ib->setEnabled( hm->currentText()!=QStringLiteral("自动识别") );
+	l->addWidget( new QLabel(QStringLiteral("Inline 起始字节")) );
+	bindSpin( ib, QStringLiteral("inlbyte") );
+
+	QSpinBox* cb = new QSpinBox; cb->setRange(1,240);
+	cb->setValue( n.params.value(QStringLiteral("crlbyte"),
+				      QStringLiteral("193")).toInt() );
+	cb->setEnabled( hm->currentText()!=QStringLiteral("自动识别") );
+	l->addWidget( new QLabel(QStringLiteral("Crossline 起始字节")) );
+	bindSpin( cb, QStringLiteral("crlbyte") );
+	QObject::connect( hm, QOverload<int>::of(&QComboBox::currentIndexChanged),
+	    this, [hm,ib,cb](int){
+		const bool manual = hm->currentText()==QStringLiteral("手动指定");
+		ib->setEnabled( manual ); cb->setEnabled( manual );
+	    } );
+
+	QWidget* btnrow = new QWidget;
+	QHBoxLayout* bl = new QHBoxLayout( btnrow );
+	bl->setContentsMargins( 0,0,0,0 );
+	QPushButton* b = new QPushButton( QStringLiteral("导入 SEG-Y") );
+	QPushButton* look = new QPushButton( QStringLiteral("查看剖面") );
+	bl->addWidget( b ); bl->addWidget( look );
+	l->addWidget( btnrow );
+	QObject::connect( b, &QPushButton::clicked, this, [this](){ importSegy(); } );
+	QObject::connect( look, &QPushButton::clicked, this, [this](){
+	    datasource_ = QStringLiteral("original");
+	    if ( srccombo_ ) srccombo_->setCurrentIndex(0);
+	    viewtabs_->setCurrentIndex( TabSection ); renderSectionInline();
+	} );
+
+	srcinfo_ = new QLabel( srcinfoText_.isEmpty()
+	    ? QStringLiteral("道头读取：自动识别 189 / 193。")
+	    : srcinfoText_ );
+	srcinfo_->setWordWrap( true );
+	srcinfo_->setStyleSheet( QStringLiteral("color:#606060;font-size:11px;") );
+	l->addWidget( srcinfo_ );
+    }
+    else if ( n.type==QStringLiteral("output") )
+    {
+	QWidget* btnrow = new QWidget;
+	QHBoxLayout* bl = new QHBoxLayout( btnrow );
+	bl->setContentsMargins( 0,0,0,0 );
+	QPushButton* bsec = new QPushButton( QStringLiteral("剖面") );
+	QPushButton* bplan = new QPushButton( QStringLiteral("平面") );
+	QPushButton* b3d = new QPushButton( QStringLiteral("三维") );
+	QPushButton* batt = new QPushButton( QStringLiteral("沿层属性") );
+	QPushButton* bpred = new QPushButton( QStringLiteral("预测结果") );
+	bl->addWidget( bsec ); bl->addWidget( bplan ); bl->addWidget( b3d );
+	bl->addWidget( batt ); bl->addWidget( bpred );
+	l->addWidget( btnrow );
+	QObject::connect( bsec, &QPushButton::clicked, this, [this](){
+	    datasource_ = QStringLiteral("original");
+	    if ( srccombo_ ) srccombo_->setCurrentIndex(0);
+	    viewtabs_->setCurrentIndex( TabSection ); renderView(); } );
+	QObject::connect( bplan, &QPushButton::clicked, this, [this](){
+	    viewtabs_->setCurrentIndex( TabPlan ); renderView(); } );
+	QObject::connect( b3d, &QPushButton::clicked, this, [this](){
+	    viewtabs_->setCurrentIndex( TabThree ); renderView(); } );
+	QObject::connect( batt, &QPushButton::clicked, this, [this](){ viewAttribute(); } );
+	QObject::connect( bpred, &QPushButton::clicked, this, [this](){ viewPrediction(); } );
+	l->addWidget( new QLabel(QStringLiteral(
+	    "视图在当前模块内切换。原始体与重构体共享切片位置；"
+	    "沿层属性和预测结果沿用地震体的 Inline / Crossline 坐标。")) );
     }
     else
 	l->addWidget( new QLabel(QStringLiteral("剖面 / 平面 / 三维结果展示。")) );
@@ -380,7 +838,27 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
 void uiGeoDevKitWorkbenchDlg::runNode( int row )
 {
     if ( row<0 || row>=nodes_.size() ) return;
+    if ( node_running_ )
+    {
+	logMsg( QStringLiteral("当前节点正在计算，请等待完成后再执行。") );
+	return;
+    }
     const QString t = nodes_[row].type;
+    const QString nm = nodeName( t );
+    const int oldtab = viewtabs_ ? viewtabs_->currentIndex() : TabFlow;
+    const bool hadprob = hasprob_;
+
+    node_running_ = true;
+    setNodeRunStatus( row, QStringLiteral("计算中") );
+    setStatus( QStringLiteral("%1 · 计算中…").arg(nm) );
+    logMsg( QStringLiteral("[%1] %2：开始计算（%3）")
+	    .arg(row+1).arg(nm).arg(backendName()) );
+    // 同步计算会占住主线程，先处理一次事件队列，让卡片上的「计算中」
+    // 真正绘制出来；否则用户只会看到计算结束后的「执行完成」。
+    QApplication::setOverrideCursor( Qt::WaitCursor );
+    QApplication::processEvents( QEventLoop::ExcludeUserInputEvents );
+
+    bool ok = true;
     if ( t==QStringLiteral("wavelet") ) runWavelet();
     else if ( t==QStringLiteral("attributes") ) runAttributes();
     else if ( t==QStringLiteral("unet") ) runUnet();
@@ -392,8 +870,70 @@ void uiGeoDevKitWorkbenchDlg::runNode( int row )
 	if ( orig_.empty() ) loadDemo();
 	else logMsg( QStringLiteral("数据体已就绪，跳过导入步骤。") );
     }
-    else if ( t==QStringLiteral("output") ) { viewtabs_->setCurrentIndex(0); renderView(); }
+    else if ( t==QStringLiteral("horizon") )
+    {
+	const WBNode& n = nodes_[row];
+	const QString mode = n.params.value(QStringLiteral("mode"),
+					   QStringLiteral("导入层位时间"));
+	const bool isconst = mode==QStringLiteral("固定时间切片")
+			  || mode==QStringLiteral("constant");
+	const size_t ngrid = (size_t)gridw_*gridh_;
+	if ( !ngrid )
+	{
+	    logMsg( QStringLiteral("层位校核：请先载入数据体。") );
+	    ok = false;
+	}
+	else if ( isconst )
+	{
+	    const double tm = n.params.value(QStringLiteral("time"),
+		QString::number(t0_+nsamp_*dt_/2.,'f',1)).toDouble();
+	    horizon_.assign( ngrid, tm );
+	    horizonname_ = QStringLiteral("固定时间切片");
+	    horizoninfo_ = QStringLiteral("固定时间切片：%1 ms，%2 个网格。")
+			   .arg(tm,0,'f',1).arg(ngrid);
+	    // 原软件布局：checkbox 固定「显示层位」，层位名交给右侧独立标签。
+	    if ( showhorizon_ ) showhorizon_->setChecked(true);
+	    updateDataMeta();
+	    logMsg( QStringLiteral("层位校核：固定时间 %1 ms 已生成 %2 个网格点。")
+		    .arg(tm,0,'f',1).arg(ngrid) );
+	}
+	else if ( horizon_.size()!=ngrid )
+	{
+	    logMsg( QStringLiteral("层位校核：尚未导入匹配的层位，请先在右侧点"
+				   "「导入层位 UDF / CSV / TXT」。") );
+	    ok = false;
+	}
+	else
+	    logMsg( QStringLiteral("层位校核：%1 已就绪（%2 个网格点）。")
+		    .arg(horizonname_).arg(ngrid) );
+	QTimer::singleShot( 0, this, [this](){ renderInspector(); } );
+    }
+    else if ( t==QStringLiteral("output") )
+    {
+	viewtabs_->setCurrentIndex( TabSection ); renderView();
+    }
     else logMsg( QStringLiteral("模块 %1 的参数已就绪。").arg(nodeName(t)) );
+
+    // 这些节点依赖已载入的地震体；计算函数自身只会弹提示并返回，
+    // 这里据此把卡片状态标成「未执行」，避免误报成功。
+    if ( (t==QStringLiteral("source") || t==QStringLiteral("wavelet")
+	 || t==QStringLiteral("attributes") || t==QStringLiteral("unet"))
+	 && orig_.empty() ) ok = false;
+    if ( t==QStringLiteral("confusion") && !hadprob && !hasprob_ ) ok = false;
+
+    QApplication::restoreOverrideCursor();
+    const QString endstatus = ok ? QStringLiteral("执行完成")
+				  : QStringLiteral("未执行");
+    setNodeRunStatus( row, endstatus );
+    setStatus( QStringLiteral("%1 · %2").arg(nm).arg(endstatus) );
+    logMsg( QStringLiteral("[%1] %2：%3")
+	    .arg(row+1).arg(nm).arg(endstatus) );
+    // 从流程图页发起的执行（含「运行完整流程」）保持停留在流程图，
+    // 让用户看到卡片状态；从剖面/评价页发起的则保留结果视图。
+    if ( oldtab==TabFlow && viewtabs_ && viewtabs_->currentIndex()!=TabFlow )
+	viewtabs_->setCurrentIndex( TabFlow );
+    node_running_ = false;
+    QApplication::processEvents();
 }
 
 
@@ -413,6 +953,65 @@ void uiGeoDevKitWorkbenchDlg::runAll()
 	QApplication::processEvents();
     }
     setStatus( QStringLiteral("流程执行完毕") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::previewHorizonSection()
+{
+    if ( horizon_.empty() )
+    {
+	QMessageBox::information( this, QStringLiteral("查看层位剖面"),
+	    QStringLiteral("请先导入层位时间，或把层位约束改为固定时间切片并点「执行本步骤」。") );
+	return;
+    }
+    datasource_ = QStringLiteral("original");
+    if ( srccombo_ ) srccombo_->setCurrentIndex( 0 );
+    if ( showhorizon_ ) showhorizon_->setChecked( true );
+    viewtabs_->setCurrentIndex( TabSection );
+    renderSectionInline();
+    setStatus( QStringLiteral("层位剖面 · %1").arg(horizonname_) );
+    logMsg( QStringLiteral("查看层位剖面：%1（绿色曲线为层位时间）")
+	    .arg(horizonname_) );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::viewAttribute()
+{
+    if ( attr_.empty() )
+    {
+	QMessageBox::information( this, QStringLiteral("查看属性"),
+	    QStringLiteral("请先执行「沿层属性计算」或导入属性 PNG。") );
+	return;
+    }
+    datasource_ = QStringLiteral("attribute");
+    if ( srccombo_ ) srccombo_->setCurrentIndex( 2 );
+    viewtabs_->setCurrentIndex( TabEval );
+    renderGrid();
+    setStatus( QStringLiteral("沿层属性视图") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::viewPrediction()
+{
+    if ( !hasprob_ || prob_.empty() )
+    {
+	QMessageBox::information( this, QStringLiteral("查看预测"),
+	    QStringLiteral("请先执行 U-Net 推理或导入概率矩阵。") );
+	return;
+    }
+    datasource_ = QStringLiteral("result");
+    if ( srccombo_ ) srccombo_->setCurrentIndex( 3 );
+    viewtabs_->setCurrentIndex( TabEval );
+    renderGrid();
+    setStatus( QStringLiteral("U-Net 预测结果视图") );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::viewEvaluation()
+{
+    viewtabs_->setCurrentIndex( TabEval );
+    renderView();
+    setStatus( QStringLiteral("评价结果") );
 }
 
 
@@ -623,8 +1222,17 @@ bool uiGeoDevKitWorkbenchDlg::runWaveletMatlab( const std::vector<float>& traces
     }
     const int sidx = std::min( sampleidx_, ns-1 );
     const int want = gridw_*gridh_;
+    const bool fullok = ns==nsamp_;
+    if ( fullok && (int)processedfull_.size()!=want*ns )
+	processedfull_.assign( (size_t)want*ns, 0.f );
     for ( int k=0; k<ntraces && k<want; k++ )
+    {
 	proc_[k] = out[(size_t)k*ns+sidx];
+	if ( fullok && out.size()>=(size_t)(k+1)*ns )
+	    std::copy( out.begin()+(size_t)k*ns, out.begin()+(size_t)(k+1)*ns,
+		       processedfull_.begin()+(size_t)k*ns );
+    }
+    ++texversion_;   // 三维正交切片纹理缓存失效
     used = QStringLiteral("MATLAB 引擎（modwt + modwtmra）");
     return true;
 }
@@ -681,7 +1289,7 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
     const WBNode& n = nodes_[nodeidx];
     const QString basisnm = n.params.value(QStringLiteral("basis"),QStringLiteral("db4"));
     const int level = std::max(1,std::min(8,
-		n.params.value(QStringLiteral("level"),QStringLiteral("5")).toInt()));
+		n.params.value(QStringLiteral("level"),QStringLiteral("4")).toInt()));
     const QString mode = n.params.value(QStringLiteral("mode"),QStringLiteral("single"));
     bool mask[20]; for ( int i=0; i<20; i++ ) mask[i]=false;
     if ( mode==QStringLiteral("all") )
@@ -704,7 +1312,7 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
     }
     else
     {
-	const QString s = n.params.value(QStringLiteral("band"),QStringLiteral("D3")).trimmed();
+	const QString s = n.params.value(QStringLiteral("band"),QStringLiteral("D1")).trimmed();
 	if ( s.startsWith(QStringLiteral("A")) ) mask[level]=true;
 	else
 	{
@@ -716,11 +1324,19 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
     QStringList label;
     for ( int i=0; i<level; i++ ) if ( mask[i] ) label << QStringLiteral("D%1").arg(i+1);
     if ( mask[level] ) label << QStringLiteral("A%1").arg(level);
+    lastwaveletbasis_ = basisnm;
+    lastwaveletlabel_ = label.join(QStringLiteral(" + "));
 
     const int want = gridw_*gridh_;
     proc_.assign( want, 0.f );
     const int ns = std::max( 8, std::min( nsamp_>0?nsamp_:512, 2048 ) );
     const int sidx = std::min( sampleidx_, ns-1 );
+    // 只有采样数与体一致时才生成完整重构体，剖面视图才能显示真正的
+    // 小波重构剖面；否则（超长道被截断）退化为仅单切片的 proc_。
+    const bool fullok = ns==nsamp_;
+    if ( fullok ) processedfull_.assign( (size_t)want*ns, 0.f );
+    else processedfull_.clear();
+    ++texversion_;   // 三维正交切片纹理缓存失效
 
     std::vector<float> traces;
     gatherTraces( traces, ns );
@@ -745,7 +1361,12 @@ void uiGeoDevKitWorkbenchDlg::runWavelet()
 	    for ( int s=0; s<ns; s++ ) sig[s] = row[s];
 	    if ( eng.decompose(sig.data(),ns,level) &&
 		 eng.reconstruct(mask,out.data(),ns) )
+	    {
 		proc_[k] = out[sidx];
+		if ( fullok )
+		    std::copy( out.begin(), out.end(),
+			       processedfull_.begin()+(size_t)k*ns );
+	    }
 	    if ( k%4000==0 ) QApplication::processEvents();
 	}
     }
@@ -766,13 +1387,14 @@ void uiGeoDevKitWorkbenchDlg::runAttributes()
     // An explicitly imported attribute map wins over a recomputation from the
     // seismic volume; this keeps the pipeline aligned with the legacy app,
     // which feeds the imported map straight into U-Net.
-    if ( attrfromfile_ && attr_.size()==(size_t)gridw_*gridh_ )
+    if ( attrfromfile_ && !attr_.empty() )
     {
 	datasource_ = QStringLiteral("attribute");
 	if ( srccombo_ ) srccombo_->setCurrentIndex(2);
-	viewtabs_->setCurrentIndex(3); renderGrid();
+	viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
 	logMsg( QStringLiteral("沿层属性：沿用已导入的属性图（%1×%2），不再用重构体重算。")
-		.arg(gridw_).arg(gridh_) );
+		.arg( attrimgw_>0 ? attrimgw_ : gridw_ )
+		.arg( attrimgh_>0 ? attrimgh_ : gridh_ ) );
 	setStatus( QStringLiteral("沿层属性（导入图）") );
 	return;
     }
@@ -781,43 +1403,133 @@ void uiGeoDevKitWorkbenchDlg::runAttributes()
 	if ( nodes_[i].type==QStringLiteral("attributes") ) { nodeidx=i; break; }
     if ( nodeidx<0 ) { addNode(QStringLiteral("attributes")); nodeidx=nodes_.size()-1; }
     const WBNode& n = nodes_[nodeidx];
-    const bool useproc = n.params.value(QStringLiteral("source"))==QStringLiteral("小波重构体")
-		      && !proc_.empty();
-    const std::vector<float>& src = useproc ? proc_ : orig_;
-    const QString kind = n.params.value(QStringLiteral("attribute"),QStringLiteral("振幅"));
+    const QString srcname = n.params.value(QStringLiteral("source"),
+					   QStringLiteral("小波重构体"));
+    const bool useproc = srcname==QStringLiteral("小波重构体");
+    const size_t ngrid = (size_t)gridw_*gridh_;
+    const std::vector<float>* vol = nullptr;
+    if ( useproc && processedfull_.size()==ngrid*(size_t)nsamp_ )
+	vol = &processedfull_;
+    else if ( volumefull_.size()==ngrid*(size_t)nsamp_ )
+	vol = &volumefull_;
+    if ( !vol || nsamp_<=0 )
+    {
+	QMessageBox::warning( this, QStringLiteral("沿层属性"),
+	    QStringLiteral("当前数据体没有完整采样，无法按层位时间插值。") );
+	return;
+    }
+
+    QString kind = n.params.value(QStringLiteral("attribute"),QStringLiteral("沿层振幅"));
+    if ( kind==QStringLiteral("振幅") ) kind = QStringLiteral("沿层振幅");
+    else if ( kind==QStringLiteral("绝对振幅") ) kind = QStringLiteral("平均绝对振幅");
+    else if ( kind==QStringLiteral("能量") ) kind = QStringLiteral("窗内能量");
     const int hw = std::max(0,std::min(64,
 		n.params.value(QStringLiteral("halfwindow"),QStringLiteral("3")).toInt()));
-    attr_.assign( src.size(), 0.f );
-    for ( int y=0; y<gridh_; y++ )
-	for ( int x=0; x<gridw_; x++ )
+    const bool centeronly = kind==QStringLiteral("沿层振幅");
+    const int half = centeronly ? 0 : hw;
+
+    // 层位时间：文件模式用导入/校核后的层位；固定模式用节点参数时间。
+    std::vector<double> times( ngrid,
+	std::numeric_limits<double>::quiet_NaN() );
+    bool isconst = false;
+    for ( int i=0; i<nodes_.size(); i++ )
+	if ( nodes_[i].type==QStringLiteral("horizon") )
 	{
-	    double sum=0., sq=0.; int cnt=0;
-	    for ( int dy=-hw; dy<=hw; dy++ )
-		for ( int dx=-hw; dx<=hw; dx++ )
-		{
-		    const int yy=y+dy, xx=x+dx;
-		    if ( yy<0||yy>=gridh_||xx<0||xx>=gridw_ ) continue;
-		    const float v = src[(size_t)yy*gridw_+xx];
-		    if ( kind==QStringLiteral("绝对振幅") ) sum += std::fabs(v);
-		    else if ( kind==QStringLiteral("能量") ) { sum += v*v; sq += 1.; }
-		    else sum += v;
-		    cnt++;
-		}
-	    attr_[(size_t)y*gridw_+x] = float( cnt ? (kind==QStringLiteral("能量") ? sum : sum/cnt) : 0. );
+	    const QString hm = nodes_[i].params.value(QStringLiteral("mode"),
+						QStringLiteral("导入层位时间"));
+	    isconst = hm==QStringLiteral("固定时间切片") || hm==QStringLiteral("constant");
+	    break;
 	}
+    if ( isconst )
+    {
+	 WBNode horizonnode;
+	 for ( int i=0; i<nodes_.size(); i++ )
+	     if ( nodes_[i].type==QStringLiteral("horizon") ) { horizonnode=nodes_[i]; break; }
+	 const double tm = horizonnode.params.value(QStringLiteral("time"),
+	     QString::number(t0_+nsamp_*dt_/2.,'f',1)).toDouble();
+	 std::fill( times.begin(), times.end(), tm );
+    }
+    else if ( horizon_.size()==ngrid )
+	times = std::vector<double>( horizon_.begin(), horizon_.end() );
+    else
+    {
+	logMsg( QStringLiteral("沿层属性跳过：未导入匹配的层位，请把层位约束改为"
+			       "固定时间切片，或先在「层位导入与校核」节点导入层位。") );
+	setStatus( QStringLiteral("沿层属性：缺少层位约束") );
+	return;
+    }
+
+    auto sample = [this,vol]( size_t base,double z )->float {
+	if ( z<0. || z>nsamp_-1 ) return std::numeric_limits<float>::quiet_NaN();
+	const int a = (int)std::floor(z);
+	const int b = std::min( a+1, nsamp_-1 );
+	const double f = z-a;
+	if ( f<1e-8 ) return (*vol)[base+(size_t)a];
+	const float va = (*vol)[base+(size_t)a];
+	const float vb = (*vol)[base+(size_t)b];
+	if ( !std::isfinite(va) || !std::isfinite(vb) )
+	    return std::numeric_limits<float>::quiet_NaN();
+	return float( va*(1.-f) + vb*f );
+    };
+
+    attr_.assign( ngrid, std::numeric_limits<float>::quiet_NaN() );
+    int valid=0; float mn=std::numeric_limits<float>::max();
+    float mx=-std::numeric_limits<float>::max();
+    for ( size_t k=0; k<ngrid; k++ )
+    {
+	const double z = (times[k]-t0_)/dt_;
+	double sum=0., squares=0., absSum=0.;
+	bool ok = true;
+	for ( int j=-half; j<=half && ok; j++ )
+	{
+	    const float v = sample( k*(size_t)nsamp_, z+j );
+	    if ( !std::isfinite(v) ) { ok=false; break; }
+	    sum += v; squares += double(v)*v; absSum += std::fabs(v);
+	}
+	if ( !ok ) continue;
+	const int cnt = 2*half+1;
+	double val = 0.;
+	if ( kind==QStringLiteral("均方根振幅") ) val = std::sqrt(squares/cnt);
+	else if ( kind==QStringLiteral("平均绝对振幅") ) val = absSum/cnt;
+	else if ( kind==QStringLiteral("窗内能量") ) val = squares;
+	else if ( kind==QStringLiteral("窗内振幅方差") )
+	    val = std::max( 0., squares/cnt - (sum/cnt)*(sum/cnt) );
+	else val = sample( k*(size_t)nsamp_, z );
+	attr_[k] = float(val);
+	valid++;
+	mn = std::min( mn, float(val) ); mx = std::max( mx, float(val) );
+    }
+    if ( !valid )
+    {
+	logMsg( QStringLiteral("沿层属性跳过：当前层位时间或属性时窗不在地震体"
+			       "有效采样范围内。") );
+	attr_.assign( ngrid, 0.f );
+	setStatus( QStringLiteral("沿层属性：层位时间超出采样范围") );
+	return;
+    }
+    for ( float& v : attr_ )
+	if ( !std::isfinite(v) ) v = 0.f;   // 层位空缺处显示为中性色
     datasource_ = QStringLiteral("attribute");
     if ( srccombo_ ) srccombo_->setCurrentIndex(2);
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
     attrfromfile_ = false;
-    logMsg( QStringLiteral("沿层属性完成：%1 · 输入=%2 · 时窗半宽=%3")
-	    .arg(kind).arg(useproc?QStringLiteral("重构体"):QStringLiteral("原始体")).arg(hw) );
+    attrimgw_ = attrimgh_ = 0;
+    logMsg( QStringLiteral("沿层属性完成：%1 · 输入=%2 · 层位=%3 · "
+			   "时窗=%4 点 · 有效 %5 点 · 范围 %6..%7")
+	    .arg(kind)
+	    .arg( useproc ? QStringLiteral("小波重构体") : QStringLiteral("原始体") )
+	    .arg( isconst ? QStringLiteral("固定时间切片") : horizonname_ )
+	    .arg(2*half+1).arg(valid)
+	    .arg(mn,0,'g',4).arg(mx,0,'g',4) );
     setStatus( QStringLiteral("沿层属性完成") );
 }
 
 
 void uiGeoDevKitWorkbenchDlg::runUnet()
 {
-    if ( orig_.empty() ) { QMessageBox::warning(this,QStringLiteral("U-Net"),QStringLiteral("请先载入数据体。")); return; }
+    // 内置预测样例只有属性图、没有地震体，仍允许推理（对齐原软件
+    // 「内置预测样例 → 计算后验概率」路径）。
+    if ( orig_.empty() && attr_.empty() ) { QMessageBox::warning(this,QStringLiteral("U-Net"),QStringLiteral("请先载入数据体。")); return; }
     FilePath mdlbase( GetSoftwareDir(false) );
     mdlbase.add( "share" ).add( "GeoDevKit" ).add( "models" );
     FilePath realmdl( mdlbase ), phmdl( mdlbase );
@@ -829,20 +1541,43 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     // 优先用导入的沿层属性图，与老版 /api/infer 的输入语义一致；
     // 未导入时退回小波重构体 / 原始体网格。
     const bool hasattr = !attr_.empty();
-    // The real Sihe network was trained on uint8-scale images (0..255): the
+    // The provided real network was trained on uint8-scale images (0..255): the
     // ONNX graph bakes zerocenter normalization, and MATLAB semanticseg eats a
     // uint8 image directly. attr_ is stored as 0..1, so restore that scale.
     // Placeholder/demo data keeps the legacy min-max normalization into 0..1.
     const bool uint8scale = hasattr && ( usereal || backend_==1 );
     const std::vector<float>& src = !attr_.empty() ? attr_
 				  : (!proc_.empty() ? proc_ : orig_);
+    const int srcw = attrfromfile_ && attrimgw_>0 ? attrimgw_ : gridw_;
+    const int srch = attrfromfile_ && attrimgh_>0 ? attrimgh_ : gridh_;
+    QString scalemode = QStringLiteral("自动映射");
+    double scaleLo = 0., scaleHi = 1.;
+    for ( int i=0; i<nodes_.size(); i++ )
+	if ( nodes_[i].type==QStringLiteral("unet") )
+	{
+	    scalemode = nodes_[i].params.value(QStringLiteral("scale"),
+					      QStringLiteral("自动映射"));
+	    scaleLo = nodes_[i].params.value(QStringLiteral("scaleMin"),QStringLiteral("0")).toDouble();
+	    scaleHi = nodes_[i].params.value(QStringLiteral("scaleMax"),QStringLiteral("1")).toDouble();
+	    break;
+	}
+    const bool fixedscale = scalemode==QStringLiteral("固定范围") && scaleHi>scaleLo;
+    if ( fixedscale )
+	logMsg( QStringLiteral("灰度映射：固定范围 [%1, %2]")
+		.arg(scaleLo).arg(scaleHi) );
+
     std::vector<float> img( npix, 0.f );
     for ( int y=0; y<ph; y++ )
 	for ( int x=0; x<pw; x++ )
 	{
-	    const int sy = std::min(gridh_-1, y*gridh_/ph);
-	    const int sx = std::min(gridw_-1, x*gridw_/pw);
-	    const float v = src[(size_t)sy*gridw_+sx];
+	    const int sy = std::min(srch-1, y*srch/ph);
+	    const int sx = std::min(srcw-1, x*srcw/pw);
+	    // 源行跨度必须用 srcw（导入属性图=240，地震体=gridw_），不能用
+	    // gridw_：昨晚把 gridw_ 从 240 改成 215 后，属性图仍按 240 存，
+	    // 用 215 索引会让每行错位，导致 U-Net 输入图错乱、F1 崩塌。
+	    float v = src[(size_t)sy*srcw+sx];
+	    if ( fixedscale )
+		v = float( (v-scaleLo)/(scaleHi-scaleLo) );
 	    img[(size_t)y*pw+x] = uint8scale ? v*255.f : v;
 	}
     if ( !uint8scale )
@@ -883,8 +1618,12 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
 
     if ( !got )
     {
-	const FilePath& mdl = usereal ? realmdl : phmdl;
-	const QByteArray mfn = QString::fromUtf8(mdl.fullPath().buf()).toUtf8();
+	const bool useuser = !usermodel_.isEmpty()
+	    && usermodel_.endsWith(QStringLiteral(".onnx"),Qt::CaseInsensitive)
+	    && QFileInfo(usermodel_).isFile();
+	QString mdlpath = useuser ? usermodel_
+			: QString::fromUtf8((usereal?realmdl:phmdl).fullPath().buf());
+	const QByteArray mfn = mdlpath.toUtf8();
 	GeoDevONNXSession sess;
 	BufferString err;
 	if ( !sess.load(mfn.constData(),err) )
@@ -899,23 +1638,28 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
 		QStringLiteral("ONNX 推理失败：%1").arg(QString::fromUtf8(QByteArray(err.buf()))) );
 	    return;
 	}
-	used = usereal ? QStringLiteral("C++ 原生（ONNX 真实权重）")
+	used = useuser ? QStringLiteral("C++ 原生（ONNX 导入权重）")
+	     : usereal ? QStringLiteral("C++ 原生（ONNX 真实权重）")
 		       : QStringLiteral("C++ 原生（ONNX 占位权重）");
     }
 
-    // 输出映射回当前网格（可能与 208×240 不同），避免后续视图越界。
-    prob_.assign( (size_t)gridw_*gridh_, 0.f );
-    for ( int y=0; y<gridh_; y++ )
-	for ( int x=0; x<gridw_; x++ )
+    // 输出映射：导入属性图时概率图保持原图像素尺寸，便于与同尺寸真实
+    // 标签逐点对照；否则映射回地震网格。
+    const int outw = attrfromfile_ && attrimgw_>0 ? attrimgw_ : gridw_;
+    const int outh = attrfromfile_ && attrimgh_>0 ? attrimgh_ : gridh_;
+    probw_ = outw; probh_ = outh;
+    prob_.assign( (size_t)outw*outh, 0.f );
+    for ( int y=0; y<outh; y++ )
+	for ( int x=0; x<outw; x++ )
 	{
-	    const int sy = std::min(ph-1, y*ph/std::max(1,gridh_-1));
-	    const int sx = std::min(pw-1, x*pw/std::max(1,gridw_-1));
-	    prob_[(size_t)y*gridw_+x] = prob2[npix + sy*pw+sx];
+	    const int sy = std::min(ph-1, y*ph/std::max(1,outh-1));
+	    const int sx = std::min(pw-1, x*pw/std::max(1,outw-1));
+	    prob_[(size_t)y*outw+x] = prob2[npix + sy*pw+sx];
 	}
     hasprob_ = true;
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
     logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；后端=%2。")
 	    .arg( !attr_.empty() ? QStringLiteral("导入的沿层属性图")
 				: QStringLiteral("小波重构体网格") )
@@ -926,6 +1670,13 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
 
 void uiGeoDevKitWorkbenchDlg::runPosterior()
 {
+    // 与原软件评价口径一致：evaluationSource=model 且尚未推理时，
+    // 「计算后验概率」先自动跑一遍 U-Net，而不是拿合成演示概率顶替。
+    if ( !hasprob_ && !attr_.empty() )
+    {
+	runUnet();
+	if ( !hasprob_ ) return;
+    }
     if ( !hasprob_ ) { loadEvaluationDemo(); }
     if ( prob_.empty() ) return;
     const float thr = thrspin_ ? (float)thrspin_->value() : 0.5f;
@@ -946,8 +1697,45 @@ void uiGeoDevKitWorkbenchDlg::runPosterior()
     metrics_.insert( QStringLiteral("p_max"), QString::number(mx) );
     metrics_.insert( QStringLiteral("p_mean"), QString::number(sum/n) );
     metrics_.insert( QStringLiteral("reliable"), QString::number(reliable) );
+    const int faultpts = reliable+fairly+weak;
+    // 论文口径：三级占比以 p>=0.5 的预测断层点为分母；alpha=Σ|y-p|。
+    double alpha=0.; int npair=0;
+    if ( hastruth_ && truth_.size()==prob_.size() )
+	for ( size_t i=0; i<prob_.size(); i++ )
+	{
+	    if ( !std::isfinite(prob_[i]) || !std::isfinite(truth_[i]) ) continue;
+	    alpha += std::fabs(double(truth_[i])-double(prob_[i]));
+	    npair++;
+	}
+    metrics_.insert( QStringLiteral("fault_points"), QString::number(faultpts) );
+    metrics_.insert( QStringLiteral("reliable_share"),
+	QString::number(faultpts ? double(reliable)/faultpts : 0.,'f',4) );
+    metrics_.insert( QStringLiteral("fairly_share"),
+	QString::number(faultpts ? double(fairly)/faultpts : 0.,'f',4) );
+    metrics_.insert( QStringLiteral("weak_share"),
+	QString::number(faultpts ? double(weak)/faultpts : 0.,'f',4) );
+    metrics_.insert( QStringLiteral("alpha"), QString::number(alpha,'f',3) );
+    metrics_.insert( QStringLiteral("mae"),
+	QString::number(npair ? alpha/npair : 0.,'f',4) );
+    if ( evalinfo_ )
+	evalinfo_->setText( QStringLiteral(
+	    "后验概率 · 可靠 %1 / 较可靠 %2 / 不可靠 %3 / 非断层 %4\n"
+	    "可靠占比 %5 · 较可靠占比 %6 · 不可靠占比 %7\n"
+	    "概率误差 α=%8 · MAE=%9（%10 对标签）")
+	    .arg(reliable).arg(fairly).arg(weak).arg(nonfault)
+	    .arg(faultpts ? double(reliable)/faultpts : 0.,0,'f',4)
+	    .arg(faultpts ? double(fairly)/faultpts : 0.,0,'f',4)
+	    .arg(faultpts ? double(weak)/faultpts : 0.,0,'f',4)
+	    .arg(alpha,0,'f',3).arg(npair ? alpha/npair : 0.,0,'f',4).arg(npair) );
+    logMsg( QStringLiteral("可靠性分级占比：可靠 %1 / 较可靠 %2 / 不可靠 %3；"
+			   "α=%4，MAE=%5（%6 对标签）")
+	    .arg(faultpts ? double(reliable)/faultpts : 0.,0,'f',4)
+	    .arg(faultpts ? double(fairly)/faultpts : 0.,0,'f',4)
+	    .arg(faultpts ? double(weak)/faultpts : 0.,0,'f',4)
+	    .arg(alpha,0,'f',3).arg(npair ? alpha/npair : 0.,0,'f',4).arg(npair) );
     datasource_ = QStringLiteral("result");
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    viewtabs_->setCurrentIndex( TabEval );
+    setEvalMode( 0 );
     setStatus( QStringLiteral("后验概率已计算") );
 }
 
@@ -963,7 +1751,7 @@ void uiGeoDevKitWorkbenchDlg::runConfusion()
     if ( !hastruth_ || truth_.size()!=prob_.size() )
     { QMessageBox::warning(this,QStringLiteral("混淆矩阵"),
 	QStringLiteral("无法生成与概率图同行列的标签，请检查网格尺寸设置。")); return; }
-    const float thr = thrspin_ ? (float)thrspin_->value() : 0.5f;
+    const float thr = evalThreshold();
     int tp=0,fp=0,tn=0,fn=0;
     for ( size_t i=0; i<prob_.size(); i++ )
     {
@@ -995,22 +1783,420 @@ void uiGeoDevKitWorkbenchDlg::runConfusion()
 	    .arg(tp).arg(fp).arg(tn).arg(fn)
 	    .arg(acc,0,'f',4).arg(prec,0,'f',4).arg(rec,0,'f',4)
 	    .arg(f1,0,'f',4).arg(iou,0,'f',4) );
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    if ( evalinfo_ )
+	evalinfo_->setText( QStringLiteral(
+	    "混淆矩阵 · 阈值 %1 · 标签 %2\n"
+	    "TP=%3  FN=%4  FP=%5  TN=%6\n"
+	    "Accuracy=%7  Precision=%8  Recall=%9  F1=%10  IoU=%11")
+	    .arg(thr,0,'f',2)
+	    .arg( truthisdemo_ ? QStringLiteral("演示标签（不作精度结论）")
+			       : QStringLiteral("真实标签") )
+	    .arg(tp).arg(fn).arg(fp).arg(tn)
+	    .arg(acc,0,'f',4).arg(prec,0,'f',4).arg(rec,0,'f',4)
+	    .arg(f1,0,'f',4).arg(iou,0,'f',4) );
+    viewtabs_->setCurrentIndex( TabEval );
+    setEvalMode( 1 );
     setStatus( truthisdemo_ ? QStringLiteral("混淆矩阵已计算（演示标签）")
 			    : QStringLiteral("混淆矩阵已计算") );
 }
 
 
+void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
+{
+    // ---- 样本配对核对 ----------------------------------------------------
+    QMap<QString,QString> labels;
+    for ( const QString& f : unetlabels_ )
+	labels.insert( QFileInfo(f).completeBaseName(), f );
+    QVector<QPair<QString,QString> > pairs;
+    for ( const QString& f : unetimages_ )
+    {
+	const QString key = QFileInfo(f).completeBaseName();
+	if ( labels.contains(key) ) pairs << qMakePair(f,labels.value(key));
+    }
+    if ( pairs.isEmpty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("请先在「01 训练数据」「02 训练标签」各选一个文件夹，"
+			   "并保证至少有一对同名 PNG。") );
+	return;
+    }
+
+    // ---- 基础权重（ONNX）；C++ 引擎直接读写 ONNX，不依赖 MATLAB / .mat --
+    QString base = usermodel_;
+    if ( base.isEmpty() || !base.endsWith(QStringLiteral(".onnx"),Qt::CaseInsensitive)
+	 || !QFileInfo(base).isFile() )
+    {
+	FilePath sd( GetSoftwareDir(false) );
+	base = QStringLiteral("%1/share/GeoDevKit/models/sihe_unet_real.onnx")
+	     .arg( QString(sd.fullPath().buf()) );
+    }
+    if ( !QFileInfo(base).isFile() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("未找到基础 ONNX 权重 sihe_unet_real.onnx。"
+			   "C++ 训练引擎需要一个可加载的 ONNX 作为网络结构与初始化。") );
+	return;
+    }
+
+    // ---- 训练参数 --------------------------------------------------------
+    int epochs=5, batch=1; double lr=0.0001;
+    QString initmode=QStringLiteral("finetune");
+    for ( int i=0; i<nodes_.size(); i++ )
+	if ( nodes_[i].type==QStringLiteral("unet") )
+	{
+	    const QMap<QString,QString>& prm=nodes_[i].params;
+	    epochs = prm.value(QStringLiteral("epochs"),QStringLiteral("5")).toInt();
+	    batch  = prm.value(QStringLiteral("batch"),QStringLiteral("1")).toInt();
+	    lr     = prm.value(QStringLiteral("lr"),QStringLiteral("0.0001")).toDouble();
+	    const QString iv=prm.value(QStringLiteral("unetInitialization"),
+				       QStringLiteral("finetune"));
+	    initmode = (iv==QStringLiteral("scratch")
+		     || iv==QStringLiteral("同结构从头训练")) ? QStringLiteral("scratch")
+							   : QStringLiteral("finetune");
+	    break;
+	}
+    const QByteArray ephenv=qgetenv("OD_GEODEVKIT_TRAIN_EPOCHS");
+    if ( !ephenv.isEmpty() ) epochs=ephenv.toInt();
+    const QByteArray batchenv=qgetenv("OD_GEODEVKIT_TRAIN_BATCH");
+    if ( !batchenv.isEmpty() ) batch=batchenv.toInt();
+    epochs=qBound(1,epochs,1000); batch=qBound(1,batch,64); lr=qBound(1e-6,lr,0.1);
+
+    // ---- 输出 ONNX -------------------------------------------------------
+    const bool autotrain = qgetenv("OD_GEODEVKIT_TRAIN_AUTO")=="1";
+    const QByteArray outenv = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
+    QString outmodel;
+    if ( autotrain && !outenv.isEmpty() )
+	outmodel = QString::fromLocal8Bit( outenv.constData() );
+    else
+	outmodel = QFileDialog::getSaveFileName( this,
+	    QStringLiteral("保存 C++ 训练权重"),
+	    QDir(QFileInfo(unetimdir_).absolutePath()).filePath(
+		QStringLiteral("sihe_unet_trained_cpp.onnx")),
+	    QStringLiteral("ONNX 权重 (*.onnx)") );
+    if ( outmodel.isEmpty() ) return;
+    if ( !outmodel.endsWith(QStringLiteral(".onnx"),Qt::CaseInsensitive) )
+	outmodel += QStringLiteral(".onnx");
+
+    // ---- 读样本 PNG（QImage → 208×240 灰度）------------------------------
+    std::vector<GeoDevTrain::Sample> samples;
+    samples.reserve( pairs.size() );
+    for ( const auto& pr : pairs )
+    {
+	// unetimages_/unetlabels_ 存的是目录内的文件名，需拼成绝对路径。
+	const QString imgpath = QFileInfo(pr.first).isAbsolute()
+	    ? pr.first : QDir(unetimdir_).filePath(pr.first);
+	const QString labpath = QFileInfo(pr.second).isAbsolute()
+	    ? pr.second : QDir(unetlabdir_).filePath(pr.second);
+	QImage im( imgpath ), lb( labpath );
+	if ( im.isNull() || lb.isNull() )
+	{
+	    logMsg( QStringLiteral("跳过无法读取的配对：%1 / %2").arg(imgpath).arg(labpath) );
+	    continue;
+	}
+	im = im.convertToFormat( QImage::Format_Grayscale8 )
+	       .scaled( 240,208, Qt::IgnoreAspectRatio, Qt::SmoothTransformation );
+	lb = lb.convertToFormat( QImage::Format_Grayscale8 )
+	       .scaled( 240,208, Qt::IgnoreAspectRatio, Qt::FastTransformation );
+	GeoDevTrain::Sample s;
+	s.img_.resize({1,1,208,240}); s.lab_.resize({1,1,208,240});
+	for ( int y=0; y<208; y++ ) for ( int x=0; x<240; x++ )
+	{
+	    const int i=y*240+x;
+	    s.img_.data_[i] = (float)qGray(im.pixel(x,y));
+	    s.lab_.data_[i] = qGray(lb.pixel(x,y))>127 ? 1.f : 0.f;
+	}
+	samples.push_back( s );
+    }
+    if ( samples.empty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("所有配对 PNG 都无法读取，请检查图像格式。") );
+	return;
+    }
+
+    // ---- 训练（同步，逐轮回调刷新 UI；可中止）-----------------------------
+    training_ = true; traincppabort_ = false;
+    if ( unetstatus_ )
+	unetstatus_->setText( QStringLiteral("C++ 训练中… 0/%1 轮").arg(epochs) );
+    logMsg( QStringLiteral("U-Net C++ 原生训练开始：%1 对，%2 轮，batch=%3，lr=%4，初始化=%5")
+	.arg(samples.size()).arg(epochs).arg(batch)
+	.arg(QString::number(lr,'g',6)).arg(initmode) );
+    logMsg( QStringLiteral("基础权重：%1 → 输出：%2").arg(base).arg(outmodel) );
+
+    GeoDevTrain::UNetTrainer trainer;
+    bool ok = trainer.loadModel( QFile::encodeName(base).constData() );
+    if ( ok )
+    {
+	trainer.setSamples( samples );
+	GeoDevTrain::TrainParams p;
+	p.epochs_=epochs; p.batch_=batch; p.lr_=(float)lr;
+	p.finetune_ = initmode!=QStringLiteral("scratch");
+	GeoDevTrain::Progress prog = [this,epochs](const GeoDevTrain::EpochInfo& e){
+	    QCoreApplication::processEvents();
+	    if ( unetstatus_ )
+		unetstatus_->setText( QStringLiteral("C++ 训练… %1/%2 轮  loss=%3")
+		    .arg(e.epoch_).arg(epochs).arg(e.loss_,0,'f',4) );
+	    setStatus( QStringLiteral("C++ 训练 第 %1/%2 轮，loss=%3，acc=%4")
+		.arg(e.epoch_).arg(epochs).arg(e.loss_,0,'f',4).arg(e.acc_,0,'f',3) );
+	    return !traincppabort_;
+	};
+	ok = trainer.train( p, prog,
+	    [this](const std::string& m){ logMsg( QString::fromStdString(m) ); } );
+	if ( ok ) ok = trainer.saveModel( QFile::encodeName(outmodel).constData() );
+    }
+    training_ = false;
+    if ( !ok )
+    {
+	const QString err = QString::fromStdString( trainer.errMsg() );
+	if ( traincppabort_ )
+	    logMsg( QStringLiteral("C++ 训练已按用户请求中止。") );
+	else
+	{
+	    logMsg( QStringLiteral("C++ 训练失败：%1").arg(err) );
+	    QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+		QStringLiteral("C++ 训练失败：%1").arg(err) );
+	}
+	if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("C++ 训练未成功。") );
+	return;
+    }
+
+    // 训练产物设为当前模型，切回 C++ 后端，可直接预测。
+    usermodel_ = outmodel;
+    matlabmodel_.clear();
+    if ( backendcombo_ ) backendcombo_->setCurrentIndex(0);
+    setBackend( 0 );
+    const QString msg = QStringLiteral(
+	"C++ 训练完成：%1 对样本，%2 轮。\n权重已保存为 %3，并设为当前模型（C++ 原生后端）。\n"
+	"现在点「执行预测」即可用新权重推理。")
+	.arg(samples.size()).arg(epochs).arg(outmodel);
+    logMsg( msg );
+    if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("C++ 训练完成（%1 轮）").arg(epochs) );
+    QMessageBox::information( this, QStringLiteral("U-Net 训练"), msg );
+}
+
+
 void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 {
-    if ( !start ) { logMsg( QStringLiteral("训练已停止（无运行中任务）。") ); return; }
-    const QString mf = QStringLiteral("E:/Program Files/MATLAB/R2022a/bin/matlab.exe");
-    QMessageBox::information( this, QStringLiteral("U-Net 训练"),
-	QStringLiteral("训练界面参数已就绪（Epochs / Batch / Learning rate 见右侧）。\n"
-		       "当前发布包未包含 Net.mat 权重与寺河训练样本，无法执行真实训练。\n"
-		       "请提供训练数据与 MATLAB R2022a 脚本后，再在此调用本地计算服务。\n"
-		       "MATLAB 检测：%1").arg(QFileInfo(mf).exists()?QStringLiteral("已找到"):QStringLiteral("未找到")) );
-    logMsg( QStringLiteral("训练请求：等待真实样本与权重（Net.mat / Net-portable.mat）。") );
+    if ( !start )
+    {
+	if ( !training_ )
+	{
+	    logMsg( QStringLiteral("当前没有运行中的训练任务。") );
+	    if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("当前没有运行中的训练任务。") );
+	    return;
+	}
+	trainabort_ = true;     // MATLAB exec() 轮询该标志并 kill 进程
+	traincppabort_ = true;  // C++ 训练 progress 回调轮询该标志
+	logMsg( QStringLiteral("已请求停止训练…") );
+	if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("正在停止训练…") );
+	return;
+    }
+
+    if ( training_ )
+    {
+	QMessageBox::information( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("已有训练任务在运行，请先点「停止训练」或等待完成。") );
+	return;
+    }
+
+    // 训练引擎选择：0 = C++ 原生（无需 MATLAB），1 = MATLAB trainNetwork。
+    if ( trainenginecombo_ && trainenginecombo_->currentIndex()==0 )
+    {
+	runTrainingCpp();
+	return;
+    }
+
+    // 样本配对核对（与参考软件一致：同名 PNG 才配成一对）。
+    QMap<QString,QString> labels;
+    for ( const QString& f : unetlabels_ )
+	labels.insert( QFileInfo(f).completeBaseName(), f );
+    int npair = 0;
+    for ( const QString& f : unetimages_ )
+	if ( labels.contains(QFileInfo(f).completeBaseName()) ) npair++;
+    if ( npair<1 || unetimdir_.isEmpty() || unetlabdir_.isEmpty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("请先在「01 训练数据」「02 训练标签」选择两个文件夹，"
+			   "并保证至少有一对同名 PNG（如 s1.png / s1.png）。") );
+	return;
+    }
+
+    const QString exe = matlabExe();
+    const QString base = matlabModel();
+    if ( exe.isEmpty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("未找到 matlab.exe。请在「计算环境」指定 MATLAB 路径，"
+			   "或设置环境变量 MATLAB_EXE。") );
+	return;
+    }
+    if ( base.isEmpty() || !QFileInfo(base).isFile() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("未找到基础权重 sihe_unet_real.mat（Net-portable.mat）。"
+			   "训练需要它作为网络结构与初始化。") );
+	return;
+    }
+
+    // 读取训练参数（来自流程中 U-Net 节点）。
+    int epochs=10, batch=1, validation=20;
+    double lr=0.0001;
+    QString initmode=QStringLiteral("finetune");
+    QString pairing=QStringLiteral("name");
+    for ( int i=0; i<nodes_.size(); i++ )
+	if ( nodes_[i].type==QStringLiteral("unet") )
+	{
+	    const QMap<QString,QString>& prm = nodes_[i].params;
+	    epochs = prm.value(QStringLiteral("epochs"),QStringLiteral("10")).toInt();
+	    batch = prm.value(QStringLiteral("batch"),QStringLiteral("1")).toInt();
+	    lr = prm.value(QStringLiteral("lr"),QStringLiteral("0.0001")).toDouble();
+	    validation = prm.value(QStringLiteral("validation"),QStringLiteral("20")).toInt();
+	    const QString iv = prm.value(QStringLiteral("unetInitialization"),
+					 QStringLiteral("finetune"));
+	    initmode = ( iv==QStringLiteral("scratch")
+		      || iv==QStringLiteral("同结构从头训练") )
+		? QStringLiteral("scratch") : QStringLiteral("finetune");
+	    const QString pv = prm.value(QStringLiteral("unetPairing"),QStringLiteral("name"));
+	    pairing = pv==QStringLiteral("sorted") || pv==QStringLiteral("按文件名排序配对")
+		? QStringLiteral("sorted")
+		: pv==QStringLiteral("shared") || pv==QStringLiteral("共用单张标签")
+		    ? QStringLiteral("shared") : QStringLiteral("name");
+	    break;
+	}
+    // 自动验收可用环境变量覆盖训练超参，便于用小样本快速跑通链路。
+    const QByteArray ephenv = qgetenv("OD_GEODEVKIT_TRAIN_EPOCHS");
+    if ( !ephenv.isEmpty() ) epochs = ephenv.toInt();
+    const QByteArray batchenv = qgetenv("OD_GEODEVKIT_TRAIN_BATCH");
+    if ( !batchenv.isEmpty() ) batch = batchenv.toInt();
+    const QByteArray valenv = qgetenv("OD_GEODEVKIT_TRAIN_VALIDATION");
+    if ( !valenv.isEmpty() ) validation = valenv.toInt();
+    epochs = qBound( 1, epochs, 1000 );
+    batch = qBound( 1, batch, 64 );
+    lr = qBound( 1e-6, lr, 0.1 );
+    validation = qBound( 0, validation, 50 );
+
+    // 输出权重：让用户选择保存位置，默认放在数据与标签的同级目录。
+    // 自动验收：OD_GEODEVKIT_TRAIN_AUTO=1 时从环境变量读输出路径，免对话框。
+    const bool autotrain = qgetenv("OD_GEODEVKIT_TRAIN_AUTO")=="1";
+    const QByteArray outenv = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
+    const QString defdir = QFileInfo(unetimdir_).absolutePath();
+    QString outmodel;
+    if ( autotrain && !outenv.isEmpty() )
+	outmodel = QString::fromLocal8Bit( outenv.constData() );
+    else
+	outmodel = QFileDialog::getSaveFileName( this,
+	    QStringLiteral("保存训练权重"),
+	    QDir(defdir).filePath( QStringLiteral("sihe_unet_trained.mat") ),
+	    QStringLiteral("MATLAB 权重 (*.mat)") );
+    if ( outmodel.isEmpty() ) return;
+    const QString reportfile = QDir(QFileInfo(outmodel).absolutePath())
+	.filePath( QFileInfo(outmodel).completeBaseName()+QStringLiteral("_report.json") );
+
+    logMsg( QStringLiteral("U-Net 训练开始：%1 对，%2 轮，batch=%3，lr=%4，验证=%5%，"
+			   "初始化=%6，配对=%7")
+	    .arg(npair).arg(epochs).arg(batch)
+	    .arg(QString::number(lr,'g',6)).arg(validation)
+	    .arg(initmode).arg(pairing) );
+    logMsg( QStringLiteral("基础权重：%1 → 输出：%2").arg(base).arg(outmodel) );
+
+    training_ = true;
+    trainabort_ = false;
+    if ( unetstatus_ )
+	unetstatus_->setText( QStringLiteral("训练中… 0/%1 轮（日志中查看逐轮进度）").arg(epochs) );
+    setStatus( QStringLiteral("U-Net 训练中…") );
+    QApplication::setOverrideCursor( Qt::WaitCursor );
+
+    GeoDevMatlabBridge mb;
+    mb.setExecutable( exe.toLocal8Bit().constData() );
+    mb.setScriptDir( matlabScriptDir().toLocal8Bit().constData() );
+    BufferString err;
+    const bool ok = mb.trainUnet(
+	unetimdir_.toLocal8Bit().constData(),
+	unetlabdir_.toLocal8Bit().constData(),
+	base.toLocal8Bit().constData(),
+	outmodel.toLocal8Bit().constData(),
+	epochs, batch, lr, validation,
+	initmode.toLatin1().constData(), pairing.toLatin1().constData(),
+	reportfile.toLocal8Bit().constData(), err,
+	[this](const char* ln){
+	    const QString s = QString::fromUtf8(ln);
+	    if ( s.startsWith(QStringLiteral("[gdk-train]"))
+	      || s.contains(QStringLiteral("轮")) || s.contains(QStringLiteral("Epoch"))
+	      || s.contains(QStringLiteral("准确度")) || s.contains(QStringLiteral("Accuracy"))
+	      || s.contains(QStringLiteral("损失")) || s.contains(QStringLiteral("Loss")) )
+		logMsg( s );
+	},
+	[this](){ return trainabort_; } );
+
+    QApplication::restoreOverrideCursor();
+    training_ = false;
+
+    if ( !ok )
+    {
+	const bool aborted = QString::fromUtf8(QByteArray(err.buf()))
+			     .contains(QStringLiteral("中止"));
+	logMsg( QStringLiteral("U-Net 训练%1：%2")
+	    .arg(aborted?QStringLiteral("已停止"):QStringLiteral("失败"))
+	    .arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	if ( unetstatus_ )
+	    unetstatus_->setText( aborted ? QStringLiteral("训练已停止。")
+					  : QStringLiteral("训练失败，详见计算日志。") );
+	setStatus( aborted ? QStringLiteral("训练已停止")
+			   : QStringLiteral("训练失败") );
+	return;
+    }
+
+    // 读 JSON 报告，显示最终指标，并把训练权重设为当前 MATLAB 权重。
+    double trainacc=0., valacc=0., trainloss=0., valloss=0.;
+    int npairsdone=0;
+    bool reportok=false;
+    QFile rf( reportfile );
+    if ( rf.open(QIODevice::ReadOnly) )
+    {
+	const QJsonObject jo = QJsonDocument::fromJson(rf.readAll()).object();
+	reportok = jo.value(QStringLiteral("ok")).toBool(false);
+	npairsdone = jo.value(QStringLiteral("pairs")).toInt(0);
+	trainacc = jo.value(QStringLiteral("finalTrainAcc")).toDouble(0.);
+	valacc = jo.value(QStringLiteral("finalValAcc")).toDouble(0.);
+	trainloss = jo.value(QStringLiteral("finalTrainLoss")).toDouble(0.);
+	valloss = jo.value(QStringLiteral("finalValLoss")).toDouble(0.);
+	rf.close();
+    }
+
+    if ( reportok && QFileInfo(outmodel).isFile() )
+    {
+	usermodel_ = outmodel;
+	matlabmodel_ = outmodel;
+	saveBackend();
+	if ( backendcombo_ ) backendcombo_->setCurrentIndex( 1 );
+	setBackend( 1 );   // 训练权重是 MATLAB .mat，切到 MATLAB 后端推理
+	if ( unetstatus_ )
+	    unetstatus_->setText( QStringLiteral("训练完成：%1 对，训练准确度 %2%"
+				 "%3，权重 %4（已切换 MATLAB 后端，可直接点执行预测）")
+		.arg(npairsdone).arg(trainacc,0,'f',2)
+		.arg(valacc>0. ? QStringLiteral(" / 验证准确度 %1%").arg(valacc,0,'f',2)
+			       : QString())
+		.arg(QFileInfo(outmodel).fileName()) );
+	logMsg( QStringLiteral("训练完成：%1 对，训练损失=%2 准确度=%3%，"
+			       "验证损失=%4 准确度=%5%；权重已设为当前模型：%6")
+	    .arg(npairsdone).arg(trainloss,0,'f',4).arg(trainacc,0,'f',2)
+	    .arg(valloss,0,'f',4).arg(valacc,0,'f',2).arg(outmodel) );
+	setStatus( QStringLiteral("U-Net 训练完成") );
+	QMessageBox::information( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("训练完成：%1 对样本，训练准确度 %2%。\n"
+			   "权重已保存为 %3，并设为当前模型（MATLAB 后端）。\n"
+			   "现在点「执行预测」即可用新权重推理。")
+	    .arg(npairsdone).arg(trainacc,0,'f',2)
+	    .arg(QFileInfo(outmodel).fileName()) );
+    }
+    else
+    {
+	logMsg( QStringLiteral("训练完成但报告/权重校验失败：报告=%1 权重=%2")
+	    .arg(reportok?QStringLiteral("OK"):QStringLiteral("无效"))
+	    .arg(QFileInfo(outmodel).isFile()?QStringLiteral("OK"):QStringLiteral("缺失")) );
+	if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("训练产物校验失败，详见日志。") );
+	setStatus( QStringLiteral("训练产物校验失败") );
+    }
 }
 
 
@@ -1039,9 +2225,10 @@ void uiGeoDevKitWorkbenchDlg::importProbability()
     gridw_ = std::min(gridw_, (int)prob_.size());
     gridh_ = std::max(1,(int)prob_.size()/gridw_);
     gridw_ = std::max(1,(int)prob_.size()/gridh_);
+    probw_ = gridw_; probh_ = gridh_;
     datasource_=QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
     logMsg( QStringLiteral("已导入概率矩阵：%1 个值").arg(prob_.size()) );
 }
 
@@ -1093,12 +2280,14 @@ void uiGeoDevKitWorkbenchDlg::importAttributeImage()
     for ( int y=0; y<im.height(); y++ )
 	for ( int x=0; x<im.width(); x++ )
 	    attr_[(size_t)y*im.width()+x] = qGray(im.pixel(x,y))/255.f;
-    gridw_=im.width(); gridh_=im.height();
+    attrimgw_=im.width(); attrimgh_=im.height();
     attrfromfile_ = true;
     datasource_=QStringLiteral("attribute");
     if ( srccombo_ ) srccombo_->setCurrentIndex(2);
-    viewtabs_->setCurrentIndex(3); renderGrid();
-    logMsg( QStringLiteral("已导入属性图：%1×%2").arg(gridw_).arg(gridh_) );
+    viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
+    refreshUnetPairs();
+    logMsg( QStringLiteral("已导入属性图：%1×%2")
+	    .arg(attrimgw_).arg(attrimgh_) );
 }
 
 
@@ -1111,6 +2300,7 @@ void uiGeoDevKitWorkbenchDlg::clearTruth()
 
 void uiGeoDevKitWorkbenchDlg::loadEvaluationDemo()
 {
+    probw_ = gridw_; probh_ = gridh_;
     const int n = gridw_*gridh_;
     prob_.assign( n, 0.f ); truth_.assign( n, 0.f );
     for ( int y=0; y<gridh_; y++ )
@@ -1123,7 +2313,7 @@ void uiGeoDevKitWorkbenchDlg::loadEvaluationDemo()
     hasprob_=true; hastruth_=true; truthisdemo_=true;
     datasource_=QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
-    viewtabs_->setCurrentIndex(3); renderGrid();
+    viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
     logMsg( QStringLiteral("评价演示数据已载入：概率与真实标签 208×240（演示口径）。") );
 }
 
@@ -1135,7 +2325,7 @@ void uiGeoDevKitWorkbenchDlg::makeDemoTruth()
     const size_t n = prob_.size();
     if ( !n ) return;
     truth_.assign( n, 0.f );
-    const int w = std::max( 1, gridw_ );
+    const int w = std::max( 1, probw_>0 ? probw_ : gridw_ );
     for ( size_t k=0; k<n; k++ )
     {
 	const int x = (int)(k % (size_t)w);
@@ -1176,6 +2366,7 @@ void uiGeoDevKitWorkbenchDlg::openFlow()
 	if ( !n.type.isEmpty() ) nodes_ += n;
     }
     selnode_ = nodes_.isEmpty() ? -1 : 0;
+    clearNodeRunStatuses();
     refreshFlowList(); renderInspector();
     logMsg( QStringLiteral("已打开流程：%1 个节点").arg(nodes_.size()) );
 }

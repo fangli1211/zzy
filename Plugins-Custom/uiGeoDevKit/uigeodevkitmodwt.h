@@ -3,9 +3,9 @@
 /*+
 ________________________________________________________________________
 
- 三维地震体 MODWT 选层重构向导（寺河工作台 C++ 原生版）
+ 三维地震体 MODWT 选层重构向导（C++ 原生版）
 
- 对应寺河工作台 helperWavelet4Data.m：modwt + modwtmra + 选层求和。
+ 对应工作台 helperWavelet4Data.m：modwt + modwtmra + 选层求和。
  流程：
    选输入 3D 体 -> 选小波基(db2/db4/sym4/coif1) -> 选分解级数 ->
    勾选参与重构的 MRA 层(D1..DJ, AJ) -> 逐道 MODWT ->

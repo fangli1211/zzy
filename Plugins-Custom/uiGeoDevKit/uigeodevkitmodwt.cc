@@ -1,7 +1,7 @@
 /*+
 ________________________________________________________________________
 
- 三维地震体 MODWT 选层重构向导实现（寺河工作台 C++ 原生版）
+ 三维地震体 MODWT 选层重构向导实现（C++ 原生版）
 ________________________________________________________________________
 -*/
 
@@ -92,7 +92,7 @@ static bool createOutputObj( const char* nm, MultiID& outid )
 
 uiGeoDevKitMODWTDlg::uiGeoDevKitMODWTDlg( uiParent* p )
     : uiDialog(p,uiDialog::Setup(tr("3D Volume MODWT Reconstruction"),
-	 tr("Sihe workbench a-trous MODWT: select MRA bands to reconstruct"),
+	 tr("Workbench a-trous MODWT: select MRA bands to reconstruct"),
 	 mNoHelpKey))
 {
     BufferStringSet basenames;

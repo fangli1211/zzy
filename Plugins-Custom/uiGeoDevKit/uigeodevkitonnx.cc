@@ -1,7 +1,7 @@
 /*+
 ________________________________________________________________________
 
- Sihe U-Net ONNX inference wizard implementation.
+ U-Net ONNX inference wizard implementation.
 ________________________________________________________________________
 -*/
 
@@ -41,7 +41,7 @@ static const int cPatchW = 240;
 
 
 uiGeoDevKitONNXDlg::uiGeoDevKitONNXDlg( uiParent* p )
-    : uiDialog(p,uiDialog::Setup(tr("Sihe U-Net ONNX Inference"),
+    : uiDialog(p,uiDialog::Setup(tr("U-Net ONNX Inference"),
 	 tr("C++ ONNX Runtime pipeline - placeholder weights unless replaced"),
 	 mNoHelpKey))
 {
@@ -188,7 +188,7 @@ void uiGeoDevKitONNXDlg::runCB( CallBacker* )
 	uiMSG().error( tr("Cannot open output file: %1").arg(outfnm.buf()) );
 	return;
     }
-    strm << "# Sihe U-Net ONNX line probability, shape=208x240, row-major"
+    strm << "# U-Net ONNX line probability, shape=208x240, row-major"
 	 << od_endl;
     strm << "# threshold=" << thr << od_endl;
     for ( int r=0; r<cPatchH; r++ )

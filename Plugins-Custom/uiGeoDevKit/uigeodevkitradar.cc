@@ -12,6 +12,18 @@ ________________________________________________________________________
 
 #include "filepath.h"
 #include "oddirs.h"
+#include "ioman.h"
+#include "ioobj.h"
+#include "multiid.h"
+#include "odcommonenums.h"
+#include "survinfo.h"
+#include "uiodapplmgr.h"
+#include "uiodmain.h"
+#include "uiodplanedatatreeitem.h"
+#include "uiodscenemgr.h"
+#include "uiattribpartserv.h"
+#include "attribdescid.h"
+#include "uitreeview.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -730,6 +742,52 @@ bool uiGeoDevKitRadarDlg::runWriteSurvey( int mode, int zmode,
 	log( QStringLiteral("首道前 8 值与原始 .dat 最大误差 = %1")
 	     .arg(maxdiff,0,'g',3) );
 
+    // 主窗口左侧数据树只订阅 surveyChanged，不会因 getNewEntry/commitChanges
+    // 自动重建；必须显式把新数据集作为显示项加入当前场景并刷新树。
+    // 关键：不能用 addInlCrlItem()——它内部 displayDefaultData() 会绑定到
+    // 老的「默认数据体」（F3），而不是刚写的雷达体。这里按 MultiID 取 stored
+    // DescID，建空 Inline 项后显式 displayDataFromDesc()，确保剖面是雷达数据。
+    int refreshed = 0;
+    if ( ODMainWin() && ODMainWin()->sceneMgrAvailable() )
+    {
+	uiODMain* mw = ODMainWin();
+	uiODSceneMgr& sm = mw->sceneMgr();
+	const SceneID sid = sm.getActiveSceneID();
+	if ( !sid.isUdf() && mw->applMgr().attrServer() )
+	{
+	    const int startinl = SI().inlRange(true).start_;
+	    for ( size_t i=0; i<res.keys.size(); i++ )
+	    {
+		const MultiID mid( res.keys[i].c_str() );
+		IOM().implUpdated.trigger( mid );
+
+		const Attrib::DescID descid =
+		    mw->applMgr().attrServer()->getStoredID(mid,false,-1);
+		if ( !descid.isValid() ) continue;
+
+		auto* itm = new uiODInlineTreeItem(
+			VisID::udf(), uiODPlaneDataTreeItem::Empty );
+		const VisID vid = sm.addDisplayTreeItem( itm, sid );
+		if ( vid.isUdf() ) continue;
+
+		TrcKeyZSampling tkzs = SI().sampling( true );
+		tkzs.hsamp_.setInlRange( Interval<int>(startinl,startinl) );
+		itm->setTrcKeyZSampling( tkzs );
+		itm->displayDataFromDesc( descid, true );
+		refreshed++;
+	    }
+	    sm.updateTrees();
+	    if ( uiTreeView* tv = sm.getTree(sid) ) tv->triggerUpdate();
+	}
+    }
+    if ( refreshed>0 )
+	log( QStringLiteral("主窗口数据树已刷新：新增 %1 个 Inline 显示项"
+			    "（已绑定雷达数据集），可直接在左侧「视窗 1」"
+			    "中打开剖面。").arg(refreshed) );
+    else
+	log( QStringLiteral("主窗口数据树未自动刷新；若左侧未出现，"
+			    "请重启 OpendTect 或打开一次「管理 3D 地震数据」。") );
+
     if ( !reportdir.isEmpty() )
     {
 	QDir().mkpath( reportdir );
@@ -774,8 +832,8 @@ bool uiGeoDevKitRadarDlg::runWriteSurvey( int mode, int zmode,
 	}
     }
 
-    log( QStringLiteral("数据集已出现在当前工区的地震数据树中；"
-			"沿 crossline 剖面打开即为雷达 B-scan。") );
+    log( QStringLiteral("数据集写入完成；沿 inline/crossline 剖面打开"
+			"即为雷达 B-scan。") );
     return res.verify_ok==res.verify_volumes;
 }
 
@@ -796,9 +854,10 @@ void uiGeoDevKitRadarDlg::writeSurvey()
     if ( ok )
 	QMessageBox::information( this,
 	    QStringLiteral("直接写入工区数据集"),
-	    QStringLiteral("数据集已写入当前工区，并通过 OpendTect 自带"
-			   "读取器读回验证。\n请在左侧地震数据树中查看，"
-			   "沿 crossline 剖面打开即为雷达 B-scan。") );
+	QStringLiteral("数据集已写入当前工区，并通过 OpendTect 自带"
+		       "读取器读回验证。\n主窗口数据树已尝试刷新；"
+		       "若左侧仍未出现，重启 OpendTect 后即可看到。"
+		       "沿 inline/crossline 剖面打开即为雷达 B-scan。") );
 }
 
 

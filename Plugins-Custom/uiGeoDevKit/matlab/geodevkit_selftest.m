@@ -33,7 +33,7 @@ if nargin >= 1 && ~isempty(modelFile)
         end
     end
 end
-fprintf('[geodevkit] Sihe network: %s (%s)\n',ternary(info.model),info.modelMessage);
+fprintf('[geodevkit] U-Net network: %s (%s)\n',ternary(info.model),info.modelMessage);
 end
 
 function s = ternary(ok)

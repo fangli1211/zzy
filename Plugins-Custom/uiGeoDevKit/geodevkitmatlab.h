@@ -46,6 +46,8 @@ class GeoDevMatlabBridge
 {
 public:
     typedef std::function<void(const char*)>	Progress;
+    /*! Return true to abort a running command (used by "stop training"). */
+    typedef std::function<bool()>		Abort;
 
 			GeoDevMatlabBridge();
 			~GeoDevMatlabBridge();
@@ -84,12 +86,25 @@ public:
 			const char* modelfile,std::vector<float>& prob,
 			BufferString& err,const Progress& =Progress() );
 
+    /*! Train the U-Net via geodevkit_train.m on pairs of PNG images.
+	Writes a weights-v1 .mat to outmodel and a JSON report to reportfile.
+	initmode: "finetune" | "scratch"; pairing: "name" | "sorted" | "shared".
+	The abort callback is polled while MATLAB runs; returning true kills the
+	process and makes this call return false with an "aborted" error. */
+    bool		trainUnet( const char* imgdir,const char* labdir,
+			const char* basemodel,const char* outmodel,
+			int epochs,int batch,double lr,int validation,
+			const char* initmode,const char* pairing,
+			const char* reportfile,BufferString& err,
+			const Progress& =Progress(),const Abort& =Abort() );
+
     /*! Temp directory of the last call; kept on failure for inspection. */
     const char*		lastWorkDir() const	{ return workdir_.buf(); }
 
 private:
     bool		exec( const char* const* args,int nargs,BufferString& out,
-			      int timeoutms,const Progress& ) const;
+			      int timeoutms,const Progress&,
+			      const Abort& =Abort() ) const;
     bool		prepare( BufferString& err ) const;
 
     BufferString	exe_;
