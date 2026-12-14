@@ -39,6 +39,8 @@ set( OD_MODULE_SOURCES
     geodevkittrain.cc
     geodevkitmatlab.cc
     geodevkitjulia.cc
+    geodevkitlelmodel.cc
+    uigeodevkitlelmodel.cc
     uigeodevkitfomo.cc
     geodevkitfwi.cc
     uigeodevkitfwi.cc
@@ -74,6 +76,8 @@ set( OD_MODULE_INCFILES
     geodevkittrain.h
     geodevkitmatlab.h
     geodevkitjulia.h
+    geodevkitlelmodel.h
+    uigeodevkitlelmodel.h
     uigeodevkitfomo.h
     geodevkitfwi.h
     uigeodevkitfwi.h

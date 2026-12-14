@@ -11,6 +11,8 @@ ________________________________________________________________________
 -*/
 
 #include "uigeodevkitfomo.h"
+#include "uigeodevkitlelmodel.h"
+#include "geodevkitlelmodel.h"
 #include "geodevkitjulia.h"
 
 #include "oddirs.h"
@@ -230,7 +232,8 @@ void uiGeoDevKitFomoDlg::buildUI()
     modelcombo_->addItems( { QStringLiteral("两层模型"),
 			     QStringLiteral("均匀模型"),
 			     QStringLiteral("线性梯度"),
-			     QStringLiteral("自定义 f32 文件") } );
+			     QStringLiteral("自定义 f32 文件"),
+			     QStringLiteral("画图建模（层状）") } );
     vtop_ = new QDoubleSpinBox; vtop_->setRange(100,15000); vtop_->setValue(2000);
     vbot_ = new QDoubleSpinBox; vbot_->setRange(100,15000); vbot_->setValue(3000);
     vlayer_ = new QSpinBox; vlayer_->setRange(1,1024); vlayer_->setValue(50);
@@ -240,12 +243,16 @@ void uiGeoDevKitFomoDlg::buildUI()
     QPushButton* pickmodel = new QPushButton( QStringLiteral("选择…") );
     QHBoxLayout* mfl = new QHBoxLayout;
     mfl->addWidget( modelfile_,1 ); mfl->addWidget( pickmodel );
+    QPushButton* paintbtn = new QPushButton( QStringLiteral("打开画图建模器…") );
+    paintbtn->setStyleSheet( QStringLiteral(
+	"background:#e8f1e4;color:#27603a;border-color:#9cc6a5;" ) );
     vl->addRow( QStringLiteral("模型类型:"), modelcombo_ );
     vl->addRow( QStringLiteral("上层速度 (m/s):"), vtop_ );
     vl->addRow( QStringLiteral("下层速度 (m/s):"), vbot_ );
     vl->addRow( QStringLiteral("界面深度 (格):"), vlayer_ );
     vl->addRow( freesurf_ );
     vl->addRow( QStringLiteral("f32 文件:"), mfl );
+    vl->addRow( paintbtn );
     ll->addWidget( velgrp );
 
     ll->addStretch( 1 );
@@ -299,6 +306,7 @@ void uiGeoDevKitFomoDlg::buildUI()
     QObject::connect( modelcombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
 		      this, [this](){ modelChanged(); buildModel(); } );
     QObject::connect( pickmodel, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::loadModelFile );
+    QObject::connect( paintbtn, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::openModelPainter );
     QObject::connect( runbtn_, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::runForward );
 
     QMenu* savemenu = new QMenu( savebtn );
@@ -341,11 +349,12 @@ void uiGeoDevKitFomoDlg::modelChanged()
 {
     const int m = modelcombo_->currentIndex();
     const bool custom = (m==3);
+    const bool painted = (m==4);
     const bool layered = (m==0);
     vbot_->setEnabled( layered );
     vlayer_->setEnabled( layered );
     modelfile_->setEnabled( custom );
-    freesurf_->setEnabled( !custom );
+    freesurf_->setEnabled( !custom && !painted );
 }
 
 
@@ -358,13 +367,61 @@ void uiGeoDevKitFomoDlg::loadModelFile()
 }
 
 
+void uiGeoDevKitFomoDlg::openModelPainter()
+{
+    if ( !painter_ )
+    {
+	painter_ = new uiGeoDevKitVelModelDlg( this );
+	painter_->setAttribute( Qt::WA_DeleteOnClose );
+	QObject::connect( painter_, &QObject::destroyed,
+			  this, [this](){ painter_ = nullptr; } );
+	painter_->setApplyCallback(
+	    [this]( const std::vector<float>& vp, const std::vector<float>& rho,
+		    int nx, int nz, double dx )
+	    {
+		vp_ = vp;
+		rho_ = rho;
+		nx_->setValue( nx );
+		nz_->setValue( nz );
+		dx_->setValue( dx );
+		modelcombo_->setCurrentIndex( 4 );  // 触发 buildModel：保留已填 vp_
+		log( QStringLiteral("已采用画图模型：%1×%2，速度 %3–%4 m/s")
+		     .arg(nx).arg(nz)
+		     .arg(*std::min_element(vp.begin(),vp.end()),0,'f',0)
+		     .arg(*std::max_element(vp.begin(),vp.end()),0,'f',0) );
+		log( QStringLiteral("提示：Fomo 正演为等间距网格，纵向步长同 dx；"
+		     "画图器的 dz 只用于截面坐标标注。") );
+	    } );
+    }
+    painter_->setGrid( nx_->value(), nz_->value(),
+		       dx_->value(), dx_->value() );
+    painter_->show();
+    painter_->raise();
+    painter_->activateWindow();
+}
+
+
 void uiGeoDevKitFomoDlg::buildModel()
 {
     const int nx = nx_->value(), nz = nz_->value();
+
+    const int m = modelcombo_->currentIndex();
+    if ( m==4 )
+    {
+	// 画图层状模型：vp_ / rho_ 已由画图对话框填入（含自定义密度与断层错断）。
+	// 注意：不能在这里重置 rho_，否则会冲掉用户自定义的每层密度。
+	if ( (int)vp_.size()!=nx*nz || (int)rho_.size()!=nx*nz )
+	{
+	    vp_.assign( (size_t)nx*nz, 2000.f );
+	    rho_.assign( (size_t)nx*nz, 2000.f );
+	    log( QStringLiteral("画图模型尺寸与当前网格不符，已用均匀模型占位。") );
+	}
+	return;
+    }
+
     vp_.assign( (size_t)nx*nz, 2000.f );
     rho_.assign( (size_t)nx*nz, 2000.f );
 
-    const int m = modelcombo_->currentIndex();
     if ( m==3 )
     {
 	const QString fn = modelfile_->text();

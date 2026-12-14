@@ -33,6 +33,7 @@ class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
 class QSpinBox;
+class uiGeoDevKitVelModelDlg;
 
 
 class uiGeoDevKitFomoDlg : public QDialog
@@ -53,6 +54,7 @@ private:
     void		modelChanged();
     void		buildModel();
     void		loadModelFile();
+    void		openModelPainter();
     void		envCheck();
     void		runForward();
     void		renderSeis();
@@ -82,6 +84,7 @@ private:
     QSpinBox*		vlayer_		= nullptr;
     QCheckBox*		freesurf_	= nullptr;
     QLineEdit*		modelfile_	= nullptr;
+    uiGeoDevKitVelModelDlg* painter_	= nullptr;
 
     QLineEdit*		juliaexe_	= nullptr;
     QLineEdit*		depot_		= nullptr;
