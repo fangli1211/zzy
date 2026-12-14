@@ -331,6 +331,40 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 	    QTimer::singleShot( 300, this, [this](){ renderView(); } );
 	}
     }
+
+    // 自动验收钩子：选中「小波分解」节点并展开小波基下拉框，
+    // 用于核对 24 种内核基是否全部出现在界面上。正常用户不设置该变量。
+    if ( qgetenv("OD_GEODEVKIT_PROBE_BASIS")=="1" )
+    {
+	QTimer::singleShot( 600, this, [this](){
+	    viewtabs_->setCurrentIndex( TabFlow );
+	    selectNode( 1 );
+	    QTimer::singleShot( 300, this, [this](){
+		if ( !inspector_ ) return;
+		const auto combos = inspector_->findChildren<QComboBox*>();
+		for ( QComboBox* cb : combos )
+		{
+		    if ( cb->count()>=20 )
+		    {
+			// 把全部项写到验收文件，便于逐项核对 24 种基。
+			QStringList lines;
+			lines << QStringLiteral("count=%1").arg(cb->count());
+			for ( int i=0; i<cb->count(); i++ )
+			    lines << QStringLiteral("%1: %2").arg(i).arg(cb->itemText(i));
+			QFile probe( QStringLiteral("E:/VSTemp/wb_basis_probe.txt") );
+			if ( probe.open(QIODevice::WriteOnly|QIODevice::Text) )
+			{
+			    for ( const QString& ln : lines )
+				probe.write( (ln+QStringLiteral("\n")).toLocal8Bit() );
+			    probe.close();
+			}
+			cb->showPopup();
+			break;
+		    }
+		}
+	    } );
+	} );
+    }
 }
 
 
@@ -2590,8 +2624,10 @@ void uiGeoDevKitWorkbenchDlg::drawAmplitudeHistogram()
 	for ( int k=0; k<48; k++ )
 	{
 	    const float value = -limit + (k+0.5f)*2.f*limit/48.f;
+	    // lo<0、hi>0：正侧除以 hi，负侧除以 -lo（正幅值）。
+	    // 旧写法 value/lo（lo 为负）会把负值翻成正值，导致波形全变红。
 	    const float nv = std::max( -1.f, std::min( 1.f,
-		value>=0.f ? value/hi : value/lo ) );
+		value>=0.f ? value/hi : value/(-lo) ) );
 	    p.fillRect( left+k*pw/48, top+ph-(int)(bins[k]*ph/peak),
 			pw/48-1, (int)(bins[k]*ph/peak),
 			amplitudeColor( nv, palette, rev ) );
@@ -2994,7 +3030,9 @@ void uiGeoDevKitWorkbenchDlg::renderSection( bool inlineview )
 	    const int x = inlineview ? j : slicex_;
 	    if ( i<0 || i>=gridh_ || x<0 || x>=gridw_ ) continue;
 	    const float v = (*vol)[((size_t)i*gridw_+x)*(size_t)nsamp_+tz];
-	    const float nv = v>=0.f ? v/hi : v/lo;
+	    // lo<0、hi>0：正侧除以 hi，负侧除以 -lo（正幅值），保留正负号。
+	    // 旧写法 v/lo 因 lo<0 会把所有负振幅翻成正值，剖面缺失全部负相位。
+	    const float nv = v>=0.f ? v/hi : v/(-lo);
 	    tex.setPixel( j, t, amplitudeColor(
 		std::max(-1.f,std::min(1.f,nv)), palette, rev) );
 	}
@@ -3095,7 +3133,7 @@ void uiGeoDevKitWorkbenchDlg::renderSection( bool inlineview )
 	p.drawLine( QLineF(bx+bw,yy,bx+bw+4,yy) );
 	p.setPen( QColor(QStringLiteral("#c9d8eb")) );
 	p.drawText( QRectF(bx+bw+6,yy-9,44,18), Qt::AlignLeft,
-		QString::number(nv,'f',1) );
+		QString::number(nv,'g',3) );
     }
 
     p.setPen( QColor(QStringLiteral("#9cacc0")) );
@@ -3149,7 +3187,8 @@ void uiGeoDevKitWorkbenchDlg::renderOrtho3D()
 			     : QStringLiteral("地震振幅色标");
     const bool rev = reversepal_ && reversepal_->isChecked();
     auto colorFor = [&]( float v ) -> QRgb {
-	const float nv = v>=0.f ? v/hi : v/lo;
+	// 与剖面视图一致：正侧除以 hi、负侧除以 -lo，保留振幅正负号。
+	const float nv = v>=0.f ? v/hi : v/(-lo);
 	return amplitudeColor( qBound(-1.f,nv,1.f), palette, rev );
     };
     auto valueAt = [&]( int i, int x, int t ) -> float {
@@ -3310,7 +3349,7 @@ void uiGeoDevKitWorkbenchDlg::renderOrtho3D()
 	p.drawLine( QLineF(bx+bw,yy,bx+bw+4,yy) );
 	p.setPen( QColor(QStringLiteral("#c9d8eb")) );
 	p.drawText( QRectF(bx+bw+6,yy-9,44,18), Qt::AlignLeft,
-		QString::number(nv,'f',1) );
+		QString::number(nv,'g',3) );
     }
     p.end();
 

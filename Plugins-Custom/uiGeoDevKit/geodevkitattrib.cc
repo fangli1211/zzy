@@ -26,26 +26,24 @@ mAttrDefCreateInstance(GeoDevWaveletAttrib)
 
 const char* GeoDevWaveletAttrib::basisNamesStr()
 {
-    return "db2,db4,sym4,coif1";
+    // Kept for API compatibility; the authoritative list is basisName(i),
+    // which now exposes all 24 kernel bases via the legacy-order mapping.
+    return "db2,db4,sym4,coif1,...(24 bases; see basisName)";
 }
 
 
 const char* GeoDevWaveletAttrib::basisName( int idx )
 {
-    switch ( idx )
-    {
-	case 0: return "db2";
-	case 1: return "db4";
-	case 2: return "sym4";
-	case 3: return "coif1";
-	default: return "db4";
-    }
+    // MATLAB-style name for the attribute-engine index. Indices 0..3 keep
+    // the historical order (db2,db4,sym4,coif1); 4..23 are the remaining
+    // kernel bases. Strings are stable for existing project files.
+    return GeoDevMODWT1D::basisName( GeoDevMODWT1D::legacyIdxToBasis(idx) );
 }
 
 
 int GeoDevWaveletAttrib::nrBases()
 {
-    return 4;
+    return GeoDevMODWT1D::NRBASES; // 24
 }
 
 
@@ -131,7 +129,7 @@ bool GeoDevWaveletAttrib::computeData( const DataHolder& output,
 {
     if ( !inputdata_ || inputdata_->isEmpty() || output.isEmpty() ) return false;
 
-    GeoDevMODWT1D engine( GeoDevMODWT1D::basisFromIdx(basis_) );
+    GeoDevMODWT1D engine( GeoDevMODWT1D::legacyIdxToBasis(basis_) );
     TypeSet<float> sig; sig.setSize( nrsamples );
     for ( int idx=0; idx<nrsamples; idx++ )
 	sig[idx] = getInputValue( *inputdata_, dataidx_, idx, z0 );

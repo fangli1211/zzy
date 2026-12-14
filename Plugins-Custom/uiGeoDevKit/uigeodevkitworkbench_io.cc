@@ -11,6 +11,7 @@ ________________________________________________________________________
 
 #include "geodevkitonnx.h"
 #include "geodevkitmatlab.h"
+#include "geodevkitmodwt.h"
 
 #include "filepath.h"
 #include "oddirs.h"
@@ -175,6 +176,19 @@ QString wbRefString( const QJsonObject& o,const QString& key,
     if ( v.isDouble() ) return QString::number( v.toDouble(), 'g', 15 );
     if ( v.isBool() ) return v.toBool() ? QStringLiteral("1") : QStringLiteral("0");
     return def;
+}
+
+
+// 校验工作台保存/加载的小波基名是否为 24 种内核基之一。
+static QString validWaveletBasis( const QString& candidate )
+{
+    const QByteArray key = candidate.toLatin1();
+    for ( int i=0; i<GeoDevMODWT1D::NRBASES; i++ )
+    {
+	const GeoDevMODWT1D::Basis bs = GeoDevMODWT1D::basisFromIdx(i);
+	if ( key==GeoDevMODWT1D::basisName(bs) ) return candidate;
+    }
+    return QStringLiteral("db4");
 }
 
 
@@ -912,11 +926,8 @@ void uiGeoDevKitWorkbenchDlg::restoreReferenceFlow( const QJsonObject& flow )
 	}
 	else if ( type==QStringLiteral("wavelet") )
 	{
-	    QString basis = wbRefString( p, QStringLiteral("basis"),
-		    QStringLiteral("db4") );
-	    if ( basis!=QStringLiteral("db2") && basis!=QStringLiteral("db4")
-	      && basis!=QStringLiteral("sym4") && basis!=QStringLiteral("coif1") )
-		basis = QStringLiteral("db4");
+	    QString basis = validWaveletBasis( wbRefString( p,
+		    QStringLiteral("basis"), QStringLiteral("db4") ) );
 	    n.params.insert( QStringLiteral("basis"), basis );
 	    n.params.insert( QStringLiteral("level"), QString::number(
 		qBound(1,wbRefInt(p,QStringLiteral("level"),4),8)) );
@@ -1443,8 +1454,8 @@ void uiGeoDevKitWorkbenchDlg::saveSwdata()
 	rp.insert( QStringLiteral("waveletMode"), wmode );
     const QString wbasis = nodeParam( QStringLiteral("wavelet"),
 	QStringLiteral("basis"), QStringLiteral("db4") );
-    if ( wbasis==QStringLiteral("db2") || wbasis==QStringLiteral("sym4")
-      || wbasis==QStringLiteral("coif1") )
+    if ( wbasis!=QStringLiteral("db4") &&
+	 validWaveletBasis(wbasis)==wbasis )
 	rp.insert( QStringLiteral("basis"), wbasis );
     rp.insert( QStringLiteral("level"), (int)clampedNum(
 	nodeParam(QStringLiteral("wavelet"),QStringLiteral("level"),QStringLiteral("4")),

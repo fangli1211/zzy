@@ -422,8 +422,12 @@ void uiGeoDevKitWorkbenchDlg::renderInspector()
     if ( n.type==QStringLiteral("wavelet") )
     {
 	QComboBox* b = new QComboBox;
-	b->addItems( { QStringLiteral("db2"),QStringLiteral("db4"),
-		       QStringLiteral("sym4"),QStringLiteral("coif1") } );
+	// 全部 24 种内核小波基（MATLAB 风格名），与 C++ 引擎一一对应。
+	for ( int bi=0; bi<GeoDevMODWT1D::NRBASES; bi++ )
+	{
+	    const GeoDevMODWT1D::Basis bs = GeoDevMODWT1D::basisFromIdx(bi);
+	    b->addItem( QString::fromLatin1(GeoDevMODWT1D::basisName(bs)) );
+	}
 	b->setCurrentText( n.params.value(QStringLiteral("basis"),QStringLiteral("db4")) );
 	l->addWidget( new QLabel(QStringLiteral("小波基")) ); bindCombo(b,QStringLiteral("basis"));
 
@@ -1017,10 +1021,22 @@ void uiGeoDevKitWorkbenchDlg::viewEvaluation()
 
 static GeoDevMODWT1D::Basis basisOf( const QString& s )
 {
-    if ( s==QStringLiteral("db2") ) return GeoDevMODWT1D::DB2;
-    if ( s==QStringLiteral("sym4") ) return GeoDevMODWT1D::SYM4;
-    if ( s==QStringLiteral("coif1") ) return GeoDevMODWT1D::COIF1;
+    const QByteArray key = s.toLatin1();
+    for ( int bi=0; bi<GeoDevMODWT1D::NRBASES; bi++ )
+    {
+	const GeoDevMODWT1D::Basis bs = GeoDevMODWT1D::basisFromIdx(bi);
+	if ( key==GeoDevMODWT1D::basisName(bs) ) return bs;
+    }
+    // 兼容旧名/未知名：db4
     return GeoDevMODWT1D::DB4;
+}
+
+// MATLAB 内置 wavedec/modwt 只支持 haar/db/sym/coif；beylkin 与
+// vaidyanathan 来自 Stanford WaveLab，MATLAB 无内置同名小波，
+// 这些基在 MATLAB 后端直接回退到 C++ 引擎（结果更可靠）。
+static bool matlabSupportsBasis( const QString& s )
+{
+    return s!=QStringLiteral("beylkin") && s!=QStringLiteral("vaidyanathan");
 }
 
 
@@ -1196,6 +1212,12 @@ bool uiGeoDevKitWorkbenchDlg::runWaveletMatlab( const std::vector<float>& traces
 	return false;
     }
     if ( ns<=0 || traces.empty() ) return false;
+    if ( !matlabSupportsBasis(basis) )
+    {
+	logMsg( QStringLiteral("小波基 %1 在 MATLAB 无内置实现，"
+			       "自动使用 C++ 原生引擎。").arg(basis) );
+	return false;
+    }
     const int ntraces = (int)traces.size()/ns;
 
     busy_ = true;
