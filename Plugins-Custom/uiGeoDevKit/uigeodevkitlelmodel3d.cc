@@ -1369,6 +1369,26 @@ void uiGeoDevKitVelModel3DDlg::setApplyCallback(
 }
 
 
+void uiGeoDevKitVelModel3DDlg::autoApplyProbe( float rho, float thr )
+{
+    if ( !model_ ) return;
+    if ( !model_->layers_.isEmpty() )
+	model_->layers_[0].rho_ = rho;
+    if ( !model_->faults_.isEmpty() )
+	model_->faults_[0].throw_ = thr;
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo();
+    if ( canvas_ ) canvas_->update();
+    if ( applycb_ && applybtn_ )
+    {
+	log( QStringLiteral("自动验收：已改首层密度=%1、首条断层断距=%2，点击“应用到 Fomo 3D 正演”")
+	     .arg(rho,0,'f',0).arg(thr,0,'f',0) );
+	applybtn_->click();
+    }
+    else
+	log( QStringLiteral("自动应用跳过：未绑定正演回调或应用按钮不存在") );
+}
+
+
 void uiGeoDevKitVelModel3DDlg::applyToForward()
 {
     if ( !applycb_ ) return;

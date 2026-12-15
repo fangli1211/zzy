@@ -44,6 +44,8 @@ public:
 
     /*! 打开时使用的三维网格 */
     void		setGrid( int nx, int ny, int nz, double dx, double dz );
+    /*! 自动验收：修改首层密度与首条断层断距后点击“应用到 Fomo 3D 正演” */
+    void		autoApplyProbe( float rho, float thr );
     /*! 仅当设置了回调才显示“应用到正演”按钮 */
     void		setApplyCallback(
 			std::function<void(const std::vector<float>&,

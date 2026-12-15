@@ -40,6 +40,7 @@ ________________________________________________________________________
 #include <QAction>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPair>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -129,10 +130,118 @@ void uiGeoDevKitFomoDlg::showDlg()
 
     // 自动验收：OD_GEODEVKIT_FOMO_AUTO=<截图目录> 时延迟跑一遍默认正演，
     // 完成后把整个对话框截图写到该目录，便于无人值守复核。
+    // OD_GEODEVKIT_FOMO_PAINTER_APPLY=1 时先打开三维建模器，修改密度/断距后
+    // 自动点击“应用到 Fomo 3D 正演”，再运行正演并输出模型指纹。
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_FOMO_AUTO" );
     if ( !autoenv.isEmpty() )
-	QTimer::singleShot( 1500, thedlg, [autoenv](){
+    {
+	const bool painterApply =
+	    qgetenv( "OD_GEODEVKIT_FOMO_PAINTER_APPLY" )=="1";
+	QTimer::singleShot( 1500, thedlg, [autoenv, painterApply](){
 	    if ( !thedlg ) return;
+	    const QString dir = QString::fromLocal8Bit( autoenv.constData() );
+	    QDir().mkpath( dir );
+	    auto writeResult = [dir, painterApply]()
+	    {
+		if ( !thedlg ) return;
+		thedlg->grab().save( dir + QStringLiteral("/fomo_result.png") );
+		QString compname;
+		if ( !thedlg->isElastic() && !thedlg->is3D() )
+		    compname = QStringLiteral("p");
+		else if ( thedlg->is3D() )
+		{
+		    const int ci = thedlg->compcombo_->currentIndex();
+		    compname = ci==0 ? QStringLiteral("vz")
+			     : ci==1 ? QStringLiteral("vx")
+				     : QStringLiteral("vy");
+		}
+		else
+		    compname = thedlg->compcombo_->currentIndex()==1
+			       ? QStringLiteral("vx") : QStringLiteral("vz");
+		QFile f( dir + QStringLiteral("/fomo_result.txt") );
+		if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
+		{
+		    QTextStream ts( &f );
+		    ts << QStringLiteral("dim=%1\nwave=%2\ncomponent=%3\nnrec=%4\nnt=%5\nsamples=%6\n")
+			  .arg(thedlg->is3D()?QStringLiteral("3d"):QStringLiteral("2d"))
+			  .arg(thedlg->isElastic()?QStringLiteral("elastic"):QStringLiteral("acoustic"))
+			  .arg(compname)
+			  .arg(thedlg->nrec_).arg(thedlg->ntout_)
+			  .arg((int)thedlg->seis_.size());
+		    if ( !thedlg->seis_.empty() )
+		    {
+			float mx=0.f;
+			for ( float v : thedlg->seis_ )
+			    mx = std::max(mx,std::fabs(v));
+			ts << QStringLiteral("maxabs=%1\n").arg(mx,0,'g',8);
+		    }
+		    if ( painterApply )
+		    {
+			auto mm = []( const std::vector<float>& a )
+			{
+			    if ( a.empty() ) return QPair<float,float>(0.f,0.f);
+			    float lo=a[0], hi=a[0];
+			    for ( float v : a )
+			    {
+				lo = std::min(lo,v);
+				hi = std::max(hi,v);
+			    }
+			    return QPair<float,float>(lo,hi);
+			};
+			const QPair<float,float> rv = mm(thedlg->vp_);
+			const QPair<float,float> sv = mm(thedlg->vs_);
+			const QPair<float,float> dv = mm(thedlg->rho_);
+			ts << QStringLiteral("painter_apply=1\n")
+			   << QStringLiteral("model_grid=%1x%2x%3\n")
+			      .arg(thedlg->nx_->value()).arg(thedlg->ny_->value())
+			      .arg(thedlg->nz_->value())
+			   << QStringLiteral("model_vp=%1..%2\n").arg(rv.first,0,'f',0).arg(rv.second,0,'f',0)
+			   << QStringLiteral("model_vs=%1..%2\n").arg(sv.first,0,'f',0).arg(sv.second,0,'f',0)
+			   << QStringLiteral("model_rho=%1..%2\n").arg(dv.first,0,'f',0).arg(dv.second,0,'f',0);
+			QStringList sx, sy, sz;
+			for ( int v : thedlg->sourcecols_ ) sx << QString::number(v);
+			for ( int v : thedlg->sourceinlines_ ) sy << QString::number(v);
+			for ( int v : thedlg->sourcerows_ ) sz << QString::number(v);
+			ts << QStringLiteral("model_sources=%1\n").arg(thedlg->sourcecols_.size())
+			   << QStringLiteral("model_sx=[%1]\n").arg(sx.join(QStringLiteral(",")))
+			   << QStringLiteral("model_sy=[%1]\n").arg(sy.join(QStringLiteral(",")))
+			   << QStringLiteral("model_sz=[%1]\n").arg(sz.join(QStringLiteral(",")));
+			const int nx = thedlg->nx_->value();
+			const int ny = thedlg->ny_->value();
+			const int nz = thedlg->nz_->value();
+			const size_t total = (size_t)nx*ny*nz;
+			if ( thedlg->vp_.size()==total && thedlg->vs_.size()==total &&
+			     thedlg->rho_.size()==total && nx>10 && ny>30 && nz>2 )
+			{
+			    const size_t k = ((size_t)2*ny + 5)*nx + 5;
+			    ts << QStringLiteral("probe_voxel_5_5_2=vp%1 vs%2 rho%3\n")
+				  .arg(thedlg->vp_[k],0,'f',0).arg(thedlg->vs_[k],0,'f',0)
+				  .arg(thedlg->rho_[k],0,'f',0);
+			}
+		    }
+		}
+	    };
+	    if ( painterApply )
+	    {
+		if ( !thedlg->is3D() )
+		    thedlg->dimcombo_->setCurrentIndex( 1 );
+		if ( qgetenv("OD_GEODEVKIT_FOMO_ELASTIC")=="1" )
+		{
+		    thedlg->wavecombo_->setCurrentIndex( 1 );
+		    thedlg->buildModel();
+		}
+		thedlg->openModelPainter3D();
+		QTimer::singleShot( 1200, thedlg, [](){
+		    if ( thedlg && thedlg->painter3d_ )
+			thedlg->painter3d_->autoApplyProbe( 2600.f, 8.f );
+		} );
+		QTimer::singleShot( 3200, thedlg, [writeResult](){
+		    if ( !thedlg ) return;
+		    thedlg->runForward();
+		    writeResult();
+		} );
+		return;
+	    }
 	    if ( qgetenv("OD_GEODEVKIT_FOMO_3D")=="1" )
 		thedlg->dimcombo_->setCurrentIndex( 1 );
 	    if ( qgetenv("OD_GEODEVKIT_FOMO_ELASTIC")=="1" )
@@ -145,41 +254,9 @@ void uiGeoDevKitFomoDlg::showDlg()
 	    if ( qgetenv("OD_GEODEVKIT_FOMO_COMP2")=="1" )
 		thedlg->compcombo_->setCurrentIndex( 2 );
 	    thedlg->runForward();
-	    const QString dir = QString::fromLocal8Bit( autoenv.constData() );
-	    QDir().mkpath( dir );
-	    const QString png = dir + QStringLiteral("/fomo_result.png");
-	    thedlg->grab().save( png );
-	    QString compname;
-	    if ( !thedlg->isElastic() && !thedlg->is3D() )
-		compname = QStringLiteral("p");
-	    else if ( thedlg->is3D() )
-	    {
-		const int ci = thedlg->compcombo_->currentIndex();
-		compname = ci==0 ? QStringLiteral("vz")
-			 : ci==1 ? QStringLiteral("vx")
-				 : QStringLiteral("vy");
-	    }
-	    else
-		compname = thedlg->compcombo_->currentIndex()==1
-			   ? QStringLiteral("vx") : QStringLiteral("vz");
-	    QFile f( dir + QStringLiteral("/fomo_result.txt") );
-	    if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
-	    {
-		QTextStream ts( &f );
-		ts << QStringLiteral("dim=%1\nwave=%2\ncomponent=%3\nnrec=%4\nnt=%5\nsamples=%6\n")
-		      .arg(thedlg->is3D()?QStringLiteral("3d"):QStringLiteral("2d"))
-		      .arg(thedlg->isElastic()?QStringLiteral("elastic"):QStringLiteral("acoustic"))
-		      .arg(compname)
-		      .arg(thedlg->nrec_).arg(thedlg->ntout_)
-		      .arg((int)thedlg->seis_.size());
-		if ( !thedlg->seis_.empty() )
-		{
-		    float mx=0.f;
-		    for ( float v : thedlg->seis_ ) mx = std::max(mx,std::fabs(v));
-		    ts << QStringLiteral("maxabs=%1\n").arg(mx,0,'g',8);
-		}
-	    }
+	    writeResult();
 	} );
+    }
 }
 
 

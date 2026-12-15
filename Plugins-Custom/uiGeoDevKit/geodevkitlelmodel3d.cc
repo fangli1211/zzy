@@ -496,7 +496,7 @@ void Model3D::makeExample()
     faults_.clear();
     addFaultAt( 26, 4.f, 10.f, 15.f );   // 顶列 26、断距 +4 行、倾角 10°、走向 15°
     sources_.clear();
-    setSourcesLine( 0, 3, 16, 44, 0, ny_/2, 2 ); // 沿 X 线 3 个源
+    setSourcesLine( 0, 3, 16, 44, 0, ny_/2, 15 ); // 沿 X 线 3 个源（深度 15 行，避开吸收边界）
 }
 
 } // namespace GeoDevLel3D
