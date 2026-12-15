@@ -15,6 +15,7 @@ ________________________________________________________________________
 #include "oddirs.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QDir>
@@ -95,9 +96,9 @@ uiGeoDevKitInvDlg::uiGeoDevKitInvDlg( QWidget* p )
     : QDialog(p)
 {
     setWindowTitle( QStringLiteral(
-	"叠后地震反演 · 井震标定 / 子波提取 / 低频模型 / P阻抗 & Vp/Vs" ) );
+	"叠后地震反演 · 井震标定 / 子波提取 / 低频模型 / FISTA·Wiener·BLI 贝叶斯线性反演" ) );
     setWindowFlags( windowFlags() | Qt::WindowMaximizeButtonHint );
-    resize( 1240, 820 );
+    resize( 1320, 860 );
     buildUI();
     refreshLists();
 }
@@ -262,6 +263,15 @@ void uiGeoDevKitInvDlg::buildUI()
     QGroupBox* g3 = new QGroupBox( QStringLiteral(
 	"③ 反演计算（P-Impedance & Vp/Vs）" ) );
     QFormLayout* f3 = new QFormLayout( g3 );
+    algcombo_ = new QComboBox;
+    algcombo_->addItem( QStringLiteral("FISTA 稀疏脉冲（自研 L1）") );
+    algcombo_->addItem( QStringLiteral("频域 Wiener 正则化（自研）") );
+    algcombo_->addItem( QStringLiteral(
+	"贝叶斯线性反演 BLI（复刻 LTrace Acoustic）") );
+    algcombo_->setToolTip( QStringLiteral(
+	"BLI：以趋势体为先验均值、AI 标准差与垂向相关距离构造高斯先验协方差，"
+	"按噪声水平线性反演 ln(AI) 扰动，输出 Ip / 残差 / 合成地震 / 相对 AI。" ) );
+    f3->addRow( QStringLiteral("反演算法:"), algcombo_ );
     noisefld_ = new QDoubleSpinBox;
     noisefld_->setRange( 0.0, 1.0 );
     noisefld_->setDecimals( 3 );
@@ -297,6 +307,72 @@ void uiGeoDevKitInvDlg::buildUI()
     f3->addRow( invbtn );
     f3->addRow( invlbl_ );
     ll->addWidget( g3 );
+
+    // ③B BLI 参数（复刻 LTrace Acoustic Bayesian Linear Inversion）
+    QGroupBox* gb = new QGroupBox( QStringLiteral(
+	"③B 贝叶斯线性反演参数（LTrace Acoustic 风格）" ) );
+    QFormLayout* fb = new QFormLayout( gb );
+    trendcombo_ = new QComboBox;
+    trendcombo_->addItem( QStringLiteral("井控低频模型（②构建）"), QStringLiteral("well") );
+    trendcombo_->addItem( QStringLiteral("工区趋势体（3D 时间域 CBVS）"), QStringLiteral("cube") );
+    trendcubecombo_ = new QComboBox;
+    wavcombo_ = new QComboBox;
+    wavcombo_->addItem( QStringLiteral("标定提取的子波（①）"), QString() );
+    fb->addRow( QStringLiteral("输入趋势来源:"), trendcombo_ );
+    fb->addRow( QStringLiteral("工区趋势体:"), trendcubecombo_ );
+    fb->addRow( QStringLiteral("子波来源:"), wavcombo_ );
+    aistdfld_ = new QDoubleSpinBox;
+    aistdfld_->setRange( 0.1, 1.0e10 );
+    aistdfld_->setDecimals( 1 );
+    aistdfld_->setSingleStep( 1000.0 );
+    aistdfld_->setValue( 150000.0 );
+    aistdfld_->setToolTip( QStringLiteral(
+	"AI 先验标准差（与趋势体同量纲）。例如 LTrace 在 F3 趋势体"
+	"（数值约 4.8e6，即 m/s×g/cc 按 ×1000 存储）上取 150 对应 150000。" ) );
+    corrdistfld_ = new QDoubleSpinBox;
+    corrdistfld_->setRange( 0.0, 1000.0 );
+    corrdistfld_->setDecimals( 2 );
+    corrdistfld_->setSingleStep( 1.0 );
+    corrdistfld_->setValue( 6.0 );
+    corrdistfld_->setSuffix( QStringLiteral(" ms") );
+    noisepctfld_ = new QDoubleSpinBox;
+    noisepctfld_->setRange( 0.0, 100.0 );
+    noisepctfld_->setDecimals( 2 );
+    noisepctfld_->setSingleStep( 1.0 );
+    noisepctfld_->setValue( 20.0 );
+    noisepctfld_->setSuffix( QStringLiteral(" %") );
+    cutofffld_ = new QDoubleSpinBox;
+    cutofffld_->setRange( 0.1, 500.0 );
+    cutofffld_->setDecimals( 2 );
+    cutofffld_->setSingleStep( 0.5 );
+    cutofffld_->setValue( 8.0 );
+    cutofffld_->setSuffix( QStringLiteral(" Hz") );
+    filterchk_ = new QCheckBox( QStringLiteral("反演前低通滤波趋势 (Filter Trends)") );
+    preservechk_ = new QCheckBox( QStringLiteral(
+	"保留输入低频 (Preserve Input Low Frequencies)") );
+    fb->addRow( QStringLiteral("AI 标准差:"), aistdfld_ );
+    fb->addRow( QStringLiteral("垂向相关距离:"), corrdistfld_ );
+    fb->addRow( QStringLiteral("地震噪声水平:"), noisepctfld_ );
+    QHBoxLayout* fcutl = new QHBoxLayout;
+    fcutl->addWidget( filterchk_ );
+    fcutl->addWidget( cutofffld_, 1 );
+    fb->addRow( fcutl );
+    fb->addRow( preservechk_ );
+    outipchk_ = new QCheckBox( QStringLiteral("Ip") );
+    outreschk_ = new QCheckBox( QStringLiteral("Residual") );
+    outsynchk_ = new QCheckBox( QStringLiteral("Synthetic") );
+    outrelchk_ = new QCheckBox( QStringLiteral("相对AI") );
+    outipchk_->setChecked( true );
+    outreschk_->setChecked( true );
+    outsynchk_->setChecked( true );
+    outrelchk_->setChecked( false );
+    QHBoxLayout* foutl = new QHBoxLayout;
+    foutl->addWidget( outipchk_ );
+    foutl->addWidget( outreschk_ );
+    foutl->addWidget( outsynchk_ );
+    foutl->addWidget( outrelchk_ );
+    fb->addRow( QStringLiteral("输出体:"), foutl );
+    ll->addWidget( gb );
 
     // ④ output
     QGroupBox* g4 = new QGroupBox( QStringLiteral("④ 成果输出") );
@@ -334,6 +410,9 @@ void uiGeoDevKitInvDlg::buildUI()
     figcombo_->addItem( QStringLiteral("P 波阻抗 AI 剖面") );
     figcombo_->addItem( QStringLiteral("Vp/Vs 比值剖面") );
     figcombo_->addItem( QStringLiteral("井震标定：测井 / 合成记录 / 子波") );
+    figcombo_->addItem( QStringLiteral("残差剖面（地震 − 合成，BLI）") );
+    figcombo_->addItem( QStringLiteral("合成地震剖面（BLI）") );
+    figcombo_->addItem( QStringLiteral("相对 AI 扰动剖面（BLI）") );
     fhl->addWidget( ft );
     fhl->addWidget( figcombo_, 1 );
     rl->addLayout( fhl );
@@ -387,6 +466,38 @@ void uiGeoDevKitInvDlg::buildUI()
     QObject::connect( figcombo_,
 		      QOverload<int>::of(&QComboBox::currentIndexChanged),
 		      this, [this](int){ updatePreview(); } );
+    QObject::connect( algcombo_,
+		      QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, [this](int){ updateAlgVisibility(); } );
+    QObject::connect( trendcombo_,
+		      QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, [this](int){ updateAlgVisibility(); } );
+    updateAlgVisibility();
+}
+
+
+void uiGeoDevKitInvDlg::updateAlgVisibility()
+{
+    if ( !algcombo_ )
+	return;
+    const bool bli = algcombo_->currentIndex()==2;
+    const bool cube = trendcombo_ &&
+	trendcombo_->currentData().toString()==QStringLiteral("cube");
+    if ( trendcombo_ )	trendcombo_->setEnabled( bli );
+    if ( trendcubecombo_ ) trendcubecombo_->setEnabled( bli && cube );
+    if ( wavcombo_ )	wavcombo_->setEnabled( bli );
+    if ( aistdfld_ )	aistdfld_->setEnabled( bli );
+    if ( corrdistfld_ )	corrdistfld_->setEnabled( bli );
+    if ( noisepctfld_ )	noisepctfld_->setEnabled( bli );
+    if ( filterchk_ )	filterchk_->setEnabled( bli );
+    if ( cutofffld_ )	cutofffld_->setEnabled( bli );
+    if ( preservechk_ )	preservechk_->setEnabled( bli );
+    if ( outipchk_ )	outipchk_->setEnabled( bli );
+    if ( outreschk_ )	outreschk_->setEnabled( bli );
+    if ( outsynchk_ )	outsynchk_->setEnabled( bli );
+    if ( outrelchk_ )	outrelchk_->setEnabled( bli );
+    if ( noisefld_ )	noisefld_->setEnabled( !bli );
+    if ( niterfld_ )	niterfld_->setEnabled( algcombo_->currentIndex()==0 );
 }
 
 
@@ -453,6 +564,89 @@ void uiGeoDevKitInvDlg::refreshLists()
     if ( sidx>=0 )
 	seicombo_->setCurrentIndex( sidx );
     seicombo_->blockSignals( false );
+
+    // BLI：工区趋势体下拉与子波文件下拉
+    if ( trendcubecombo_ )
+    {
+	trendcubecombo_->blockSignals( true );
+	trendcubecombo_->clear();
+	for ( const auto& p : seislist_ )
+	    trendcubecombo_->addItem( p.first, p.second );
+	int tidx = -1;
+	const QString envtr = QString::fromLocal8Bit(
+					qgetenv("OD_GEODEVKIT_INV_TREND") );
+	if ( !envtr.isEmpty() )
+	{
+	    for ( int i=0; i<trendcubecombo_->count(); i++ )
+	    {
+		if ( trendcubecombo_->itemText(i).contains(envtr,Qt::CaseInsensitive) ||
+		     trendcubecombo_->itemData(i).toString()==envtr )
+		{
+		    tidx = i;
+		    break;
+		}
+	    }
+	}
+	if ( tidx<0 )
+	{
+	    const char* prefs[] = { "7b AI Cube", "7a AI Cube", "AI Cube" };
+	    for ( const char* pref : prefs )
+	    {
+		for ( int i=0; i<trendcubecombo_->count(); i++ )
+		{
+		    if ( trendcubecombo_->itemText(i).contains(
+				QString::fromLatin1(pref), Qt::CaseInsensitive) )
+		    {
+			tidx = i;
+			break;
+		    }
+		}
+		if ( tidx>=0 )
+		    break;
+	    }
+	}
+	if ( tidx<0 && trendcubecombo_->count()>0 )
+	    tidx = 0;
+	if ( tidx>=0 )
+	    trendcubecombo_->setCurrentIndex( tidx );
+	trendcubecombo_->blockSignals( false );
+    }
+    if ( wavcombo_ )
+    {
+	wavcombo_->blockSignals( true );
+	wavcombo_->clear();
+	wavcombo_->addItem( QStringLiteral("标定提取的子波（①）"), QString() );
+	const QString wdir = QString::fromLocal8Bit( GetDataDir() ) +
+			     QStringLiteral("/Seismics");
+	const QFileInfoList wfiles = QDir( wdir ).entryInfoList(
+		QStringList() << QStringLiteral("*.wvlt"),
+		QDir::Files, QDir::Name );
+	for ( const QFileInfo& fi : wfiles )
+	    wavcombo_->addItem( fi.fileName(), fi.absoluteFilePath() );
+	const QString envwv = QString::fromLocal8Bit(
+					qgetenv("OD_GEODEVKIT_INV_WVLT") );
+	if ( !envwv.isEmpty() )
+	{
+	    int wi = -1;
+	    for ( int i=1; i<wavcombo_->count(); i++ )
+	    {
+		if ( wavcombo_->itemText(i).contains(envwv,Qt::CaseInsensitive) ||
+		     wavcombo_->itemData(i).toString()==envwv )
+		{
+		    wi = i;
+		    break;
+		}
+	    }
+	    if ( wi<0 && QFileInfo::exists(envwv) )
+	    {
+		wavcombo_->addItem( QFileInfo(envwv).fileName(), envwv );
+		wi = wavcombo_->count()-1;
+	    }
+	    if ( wi>=0 )
+		wavcombo_->setCurrentIndex( wi );
+	}
+	wavcombo_->blockSignals( false );
+    }
 
     if ( wells.isEmpty() )
 	logMsg( QStringLiteral("提示：当前工区没有找到任何井（Well），无法做井震标定与低频模型。") );
@@ -742,6 +936,8 @@ void uiGeoDevKitInvDlg::runInversion()
 {
     if ( busy_ )
 	return;
+    const int alg = algcombo_ ? algcombo_->currentIndex() : 0;
+    const bool bli = alg==2;
     if ( !tie_.ok || tie_.wavelet.empty() )
     {
 	logMsg( QStringLiteral("请先完成 ① 井震标定与子波提取。") );
@@ -758,6 +954,128 @@ void uiGeoDevKitInvDlg::runInversion()
 	invlbl_->setText( QStringLiteral("失败：%1").arg(err) );
 	return;
     }
+    const QString key = currentSeisKey();
+
+    //---- 子波：标定提取子波，或 BLI 时可选工区 .wvlt 子波文件 -------
+    std::vector<float> wav = tie_.wavelet;
+    int wshift = (int)std::llround(
+	tie_.shift_ms / (1000.0*(double)grid.dt) );
+    if ( bli && wavcombo_ )
+    {
+	const QString wpath = wavcombo_->currentData().toString();
+	if ( !wpath.isEmpty() )
+	{
+	    QString wrep;
+	    std::vector<float> fw;
+	    int fs = 0;
+	    if ( GeoDevInv::loadWaveletFile( wpath, grid.dt, fw, fs, wrep ) )
+	    {
+		wav = fw;
+		wshift = fs;
+		logMsg( wrep );
+	    }
+	    else
+		logMsg( QStringLiteral("读取子波文件失败，改用标定提取子波：%1")
+							.arg(wrep) );
+	}
+    }
+
+    if ( bli )
+    {
+	GeoDevInv::LowFreqModel trend;
+	const bool useCube = trendcombo_ &&
+	    trendcombo_->currentData().toString()==QStringLiteral("cube");
+	bool trendOk = false;
+	QString trep;
+	if ( useCube )
+	{
+	    const QString tkey = trendcubecombo_ ?
+		trendcubecombo_->currentData().toString() : QString();
+	    busy_ = true;
+	    prog_->setValue( 0 );
+	    QApplication::setOverrideCursor( Qt::WaitCursor );
+	    QApplication::processEvents();
+	    if ( tkey.isEmpty() )
+		trep = QStringLiteral("BLI：未选择工区趋势体（3D 时间域 CBVS）");
+	    else
+		trendOk = GeoDevInv::buildTrendCubeModel( tkey, grid, trend, trep );
+	    QApplication::restoreOverrideCursor();
+	    busy_ = false;
+	    lastLfReport_ = trep;
+	    logMsg( trep );
+	}
+	else
+	{
+	    if ( !lf_.ok || !sameGrid( grid, lf_.grid ) )
+		runLowFreq();
+	    if ( lf_.ok && sameGrid( grid, lf_.grid ) )
+	    {
+		trend = lf_;
+		trendOk = true;
+		trep = QStringLiteral(
+		    "BLI 趋势：采用 ② 井控低频模型（%1 口井参与）\n" )
+		    .arg( wellcombo_->count() );
+		lastLfReport_ = trep;
+		logMsg( trep );
+	    }
+	    else
+		trep = QStringLiteral("BLI：井控低频模型不可用");
+	}
+	if ( !trendOk )
+	{
+	    invlbl_->setText( QStringLiteral("BLI 失败：%1").arg(trep) );
+	    return;
+	}
+
+	GeoDevInv::BLIParams prm;
+	prm.ai_std = (float)aistdfld_->value();
+	prm.corr_dist_ms = (float)corrdistfld_->value();
+	prm.noise_pct = (float)noisepctfld_->value();
+	prm.cutoff_hz = (float)cutofffld_->value();
+	prm.filter_trends = filterchk_->isChecked();
+	prm.preserve_low_freq = preservechk_->isChecked();
+
+	busy_ = true;
+	prog_->setValue( 0 );
+	QApplication::setOverrideCursor( Qt::WaitCursor );
+	QApplication::processEvents();
+	QString rep;
+	auto cbp = [this]( int done, int total )
+	{
+	    if ( total>0 )
+		prog_->setValue( std::min( 99,
+		    (int)(100.0*(double)done/(double)total) ) );
+	    QApplication::processEvents();
+	};
+	const bool ok = GeoDevInv::runBayesianInversion( key, grid, wav,
+			wshift, trend, prm, &tie_, res_, rep, cbp );
+	QApplication::restoreOverrideCursor();
+	busy_ = false;
+	lastInvReport_ = rep;
+	logMsg( rep );
+	if ( !ok )
+	{
+	    invlbl_->setText( QStringLiteral("BLI 反演失败：见日志") );
+	    prog_->setValue( 0 );
+	    return;
+	}
+	grid_ = grid;
+	prog_->setValue( 100 );
+	const double synPct = 100.0*res_.rms_syn/std::max(1e-9,res_.rms_seis);
+	const double resPct = 100.0*res_.rms_resid/std::max(1e-9,res_.rms_seis);
+	invlbl_->setText( QStringLiteral(
+	    "完成：BLI · AI %1~%2 (×10⁶) · 合成/地震 %3% · 残差/地震 %4% · 耗时 %5 s" )
+	    .arg( res_.ai_min/1e6, 0, 'f', 2 )
+	    .arg( res_.ai_max/1e6, 0, 'f', 2 )
+	    .arg( synPct, 0, 'f', 1 )
+	    .arg( resPct, 0, 'f', 1 )
+	    .arg( res_.elapsed_s, 0, 'f', 1 ) );
+	figcombo_->setCurrentIndex( 0 );
+	updatePreview();
+	return;
+    }
+
+    //---- 自研 FISTA / Wiener 流程 -------------------------------------
     if ( !lf_.ok || !sameGrid( grid, lf_.grid ) )
     {
 	logMsg( QStringLiteral("低频模型缺失或网格已变化，自动重建低频模型…") );
@@ -768,22 +1086,19 @@ void uiGeoDevKitInvDlg::runInversion()
 	    return;
 	}
     }
-    const QString key = currentSeisKey();
     busy_ = true;
     prog_->setValue( 0 );
     QApplication::setOverrideCursor( Qt::WaitCursor );
     QApplication::processEvents();
     QString rep;
-    const int niter = niterfld_->value();
+    const int niter = alg==1 ? 0 : niterfld_->value();
     auto cbp = [this]( int done, int total )
     {
 	if ( total>0 )
 	    prog_->setValue( std::min( 99, (int)(100.0*(double)done/(double)total) ) );
 	QApplication::processEvents();
     };
-    const int wshift = (int)std::llround(
-	tie_.shift_ms / (1000.0*(double)grid.dt) );
-    const bool ok = GeoDevInv::runInversion( key, grid, tie_.wavelet, wshift,
+    const bool ok = GeoDevInv::runInversion( key, grid, wav, wshift,
 			(float)noisefld_->value(), niter, lf_, &tie_,
 			res_, rep, cbp );
     QApplication::restoreOverrideCursor();
@@ -830,52 +1145,102 @@ void uiGeoDevKitInvDlg::writeToSurvey()
     for ( QChar ch : base )
 	clean += ( ch.isLetterOrNumber() || ch==QLatin1Char('_') ||
 		   ch==QLatin1Char('-') ) ? ch : QLatin1Char('_');
-    const QString nameAI = clean + QStringLiteral("_AI");
-    const QString nameRatio = clean + QStringLiteral("_VpVs");
-    QString keyAI, keyRatio, errAI, errRatio;
+
     busy_ = true;
     QApplication::setOverrideCursor( Qt::WaitCursor );
     QApplication::processEvents();
-    const bool okAI = GeoDevInv::writeVolume( nameAI, res_.grid, res_.ai,
-					      "AI", keyAI, errAI );
-    const bool okRatio = GeoDevInv::writeVolume( nameRatio, res_.grid,
-					      res_.vpvs, "VpVs",
-					      keyRatio, errRatio );
+
+    QString rep;
+    bool anyOk = false;
+    if ( res_.is_bli )
+    {
+	auto wr = [&]( bool selected, const QString& suffix,
+		       const std::vector<float>& data, const char* type )
+	{
+	    if ( !selected )
+		return;
+	    if ( data.size()!=res_.grid.total() )
+	    {
+		rep += QStringLiteral("输出体 %1%2 数据长度不一致，跳过\n")
+			.arg( clean ).arg( suffix );
+		return;
+	    }
+	    const QString name = clean + suffix;
+	    QString key, err;
+	    if ( GeoDevInv::writeVolume( name, res_.grid, data, type,
+					 key, err ) )
+	    {
+		anyOk = true;
+		rep += QStringLiteral("已写入 %1 体：%2  (%3)\n")
+			.arg( type ).arg( name ).arg( key );
+		logMsg( QStringLiteral("已写入 %1 体：%2 (%3)")
+			.arg( type ).arg( name ).arg( key ) );
+	    }
+	    else
+	    {
+		rep += QStringLiteral("%1 体写入失败：%2\n").arg( name ).arg( err );
+		logMsg( QStringLiteral("%1 体写入失败：%2").arg( name ).arg( err ) );
+	    }
+	};
+	wr( !outipchk_ || outipchk_->isChecked(), QStringLiteral("_Ip"),
+	    res_.ai, "Ip" );
+	wr( outreschk_ && outreschk_->isChecked(),
+	    QStringLiteral("_Residual"), res_.residual, "Residual" );
+	wr( outsynchk_ && outsynchk_->isChecked(),
+	    QStringLiteral("_Synthetic"), res_.synthetic, "Synthetic" );
+	wr( outrelchk_ && outrelchk_->isChecked(),
+	    QStringLiteral("_RelativeAI"), res_.rel_ai, "RelativeAI" );
+	if ( rep.isEmpty() )
+	    rep = QStringLiteral("BLI：未勾选任何输出体\n");
+    }
+    else
+    {
+	const QString nameAI = clean + QStringLiteral("_AI");
+	const QString nameRatio = clean + QStringLiteral("_VpVs");
+	QString keyAI, keyRatio, errAI, errRatio;
+	const bool okAI = GeoDevInv::writeVolume( nameAI, res_.grid, res_.ai,
+						  "AI", keyAI, errAI );
+	const bool okRatio = GeoDevInv::writeVolume( nameRatio, res_.grid,
+						  res_.vpvs, "VpVs",
+						  keyRatio, errRatio );
+	if ( okAI )
+	{
+	    anyOk = true;
+	    rep += QStringLiteral("已写入 AI 体：%1  (%2)\n")
+			.arg( nameAI ).arg( keyAI );
+	    logMsg( QStringLiteral("已写入 AI 体：%1 (%2)")
+		    .arg(nameAI).arg(keyAI) );
+	}
+	else
+	{
+	    rep += QStringLiteral("AI 体写入失败：%1\n").arg( errAI );
+	    logMsg( QStringLiteral("AI 体写入失败：%1").arg(errAI) );
+	}
+	if ( okRatio )
+	{
+	    anyOk = true;
+	    rep += QStringLiteral("已写入 Vp/Vs 体：%1  (%2)\n")
+			.arg( nameRatio ).arg( keyRatio );
+	    logMsg( QStringLiteral("已写入 Vp/Vs 体：%1 (%2)")
+		    .arg(nameRatio).arg(keyRatio) );
+	}
+	else
+	{
+	    rep += QStringLiteral("Vp/Vs 体写入失败：%1\n").arg( errRatio );
+	    logMsg( QStringLiteral("Vp/Vs 体写入失败：%1").arg(errRatio) );
+	}
+    }
     QApplication::restoreOverrideCursor();
     busy_ = false;
-    QString rep;
-    if ( okAI )
-    {
-	rep += QStringLiteral("已写入 AI 体：%1  (%2)\n").arg( nameAI ).arg( keyAI );
-	logMsg( QStringLiteral("已写入 AI 体：%1 (%2)").arg(nameAI).arg(keyAI) );
-    }
-    else
-    {
-	rep += QStringLiteral("AI 体写入失败：%1\n").arg( errAI );
-	logMsg( QStringLiteral("AI 体写入失败：%1").arg(errAI) );
-    }
-    if ( okRatio )
-    {
-	rep += QStringLiteral("已写入 Vp/Vs 体：%1  (%2)\n")
-			.arg( nameRatio ).arg( keyRatio );
-	logMsg( QStringLiteral("已写入 Vp/Vs 体：%1 (%2)")
-		.arg(nameRatio).arg(keyRatio) );
-    }
-    else
-    {
-	rep += QStringLiteral("Vp/Vs 体写入失败：%1\n").arg( errRatio );
-	logMsg( QStringLiteral("Vp/Vs 体写入失败：%1").arg(errRatio) );
-    }
     lastWriteReport_ = rep;
-    writelbl_->setText( ( okAI && okRatio )
-	? QStringLiteral("已写入工区：%1 / %2").arg( nameAI ).arg( nameRatio )
-	: QStringLiteral("写入工区部分失败，见日志") );
-    if ( !autoMode_ && ( okAI || okRatio ) )
+    writelbl_->setText( anyOk
+	? QStringLiteral("已写入工区：%1").arg( rep.simplified() )
+	: QStringLiteral("写入工区失败或未选择输出体（见日志）") );
+    if ( !autoMode_ && anyOk )
 	QMessageBox::information( this, QStringLiteral("写入工区"),
-	    QStringLiteral("反演成果已写入当前工区数据库：\n\n%1%2\n"
+	    QStringLiteral("反演成果已写入当前工区数据库：\n\n%1\n"
 			   "提示：数据树若未立即刷新，可重启 OpendTect "
-			   "或在「管理 3D 地震数据」中查看。")
-		.arg( rep ).arg( QString() ) );
+			   "或在「管理 3D 地震数据」中查看。").arg( rep ) );
 }
 
 
@@ -916,12 +1281,42 @@ void uiGeoDevKitInvDlg::exportResults( bool interactive )
 	ok = false;
 	lines << QStringLiteral("f32 写出失败: %1").arg(err);
     }
-    if ( GeoDevInv::writeF32( rFn, res_.vpvs, err ) )
-	lines << QStringLiteral("f32: %1 (%2 floats)").arg(rFn).arg(res_.vpvs.size());
+    if ( !res_.is_bli )
+    {
+	if ( GeoDevInv::writeF32( rFn, res_.vpvs, err ) )
+	    lines << QStringLiteral("f32: %1 (%2 floats)").arg(rFn).arg(res_.vpvs.size());
+	else
+	{
+	    ok = false;
+	    lines << QStringLiteral("f32 写出失败: %1").arg(err);
+	}
+    }
     else
     {
-	ok = false;
-	lines << QStringLiteral("f32 写出失败: %1").arg(err);
+	const QString rsfn = dir + QStringLiteral("/inv_residual.f32");
+	const QString syfn = dir + QStringLiteral("/inv_synthetic.f32");
+	const QString rlfn = dir + QStringLiteral("/inv_relai.f32");
+	if ( GeoDevInv::writeF32( rsfn, res_.residual, err ) )
+	    lines << QStringLiteral("f32: %1 (%2 floats)").arg(rsfn).arg(res_.residual.size());
+	else
+	{
+	    ok = false;
+	    lines << QStringLiteral("f32 写出失败: %1").arg(err);
+	}
+	if ( GeoDevInv::writeF32( syfn, res_.synthetic, err ) )
+	    lines << QStringLiteral("f32: %1 (%2 floats)").arg(syfn).arg(res_.synthetic.size());
+	else
+	{
+	    ok = false;
+	    lines << QStringLiteral("f32 写出失败: %1").arg(err);
+	}
+	if ( GeoDevInv::writeF32( rlfn, res_.rel_ai, err ) )
+	    lines << QStringLiteral("f32: %1 (%2 floats)").arg(rlfn).arg(res_.rel_ai.size());
+	else
+	{
+	    ok = false;
+	    lines << QStringLiteral("f32 写出失败: %1").arg(err);
+	}
     }
 
     const QString pngAI = dir + QStringLiteral("/inv_ai_section.png");
@@ -929,8 +1324,23 @@ void uiGeoDevKitInvDlg::exportResults( bool interactive )
     const QString pngT = dir + QStringLiteral("/inv_welltie.png");
     if ( renderSection( res_.grid, res_.ai ).save(pngAI) )
 	lines << QStringLiteral("png: %1").arg(pngAI);
-    if ( renderSection( res_.grid, res_.vpvs ).save(pngR) )
-	lines << QStringLiteral("png: %1").arg(pngR);
+    if ( !res_.is_bli )
+    {
+	if ( renderSection( res_.grid, res_.vpvs ).save(pngR) )
+	    lines << QStringLiteral("png: %1").arg(pngR);
+    }
+    else
+    {
+	const QString pngRes = dir + QStringLiteral("/inv_residual_section.png");
+	const QString pngSyn = dir + QStringLiteral("/inv_synthetic_section.png");
+	const QString pngRel = dir + QStringLiteral("/inv_relai_section.png");
+	if ( renderSection( res_.grid, res_.residual ).save(pngRes) )
+	    lines << QStringLiteral("png: %1").arg(pngRes);
+	if ( renderSection( res_.grid, res_.synthetic ).save(pngSyn) )
+	    lines << QStringLiteral("png: %1").arg(pngSyn);
+	if ( renderSection( res_.grid, res_.rel_ai ).save(pngRel) )
+	    lines << QStringLiteral("png: %1").arg(pngRel);
+    }
     if ( tie_.ok && renderTie().save(pngT) )
 	lines << QStringLiteral("png: %1").arg(pngT);
 
@@ -945,8 +1355,12 @@ void uiGeoDevKitInvDlg::exportResults( bool interactive )
 	report += lastInvReport_ + QStringLiteral("\n");
     if ( !lastWriteReport_.isEmpty() )
 	report += QStringLiteral("写入工区：\n") + lastWriteReport_ + QStringLiteral("\n");
-    report += QStringLiteral("\n数据布局：inv_ai.f32 / inv_vpvs.f32 为 float32，"
-			     "道序 inline 外层、crossline 内层，每道 z 连续；\n");
+    report += res_.is_bli
+	? QStringLiteral("\n数据布局：inv_ai.f32 / inv_residual.f32 / inv_synthetic.f32 / "
+			 "inv_relai.f32 为 float32，道序 inline 外层、crossline 内层，"
+			 "每道 z 连续；\n")
+	: QStringLiteral("\n数据布局：inv_ai.f32 / inv_vpvs.f32 为 float32，"
+			 "道序 inline 外层、crossline 内层，每道 z 连续；\n");
     report += QStringLiteral("网格：inline %1..%2 step %3 (%4)，"
 			     "xline %5..%6 step %7 (%8)，t0=%9 s，dt=%10 s，nz=%11\n")
 		.arg( res_.grid.inl0 ).arg( res_.grid.inl1 )
@@ -980,10 +1394,16 @@ void uiGeoDevKitInvDlg::updatePreview()
 	return;
     const int idx = figcombo_->currentIndex();
     QImage img;
-    if ( res_.ok && idx==1 )
-	img = renderSection( res_.grid, res_.vpvs );
-    else if ( idx==2 && tie_.ok )
+    if ( idx==2 && tie_.ok )
 	img = renderTie();
+    else if ( res_.ok && res_.is_bli && idx==3 && !res_.residual.empty() )
+	img = renderSection( res_.grid, res_.residual );
+    else if ( res_.ok && res_.is_bli && idx==4 && !res_.synthetic.empty() )
+	img = renderSection( res_.grid, res_.synthetic );
+    else if ( res_.ok && res_.is_bli && idx==5 && !res_.rel_ai.empty() )
+	img = renderSection( res_.grid, res_.rel_ai );
+    else if ( res_.ok && idx==1 )
+	img = renderSection( res_.grid, res_.vpvs );
     else if ( res_.ok )
 	img = renderSection( res_.grid, res_.ai );
     else if ( tie_.ok )
@@ -1024,7 +1444,13 @@ QImage uiGeoDevKitInvDlg::renderSection( const GeoDevInv::Grid3D& grid,
 	for ( int k=0; k<nz; k++ )
 	    slice[(size_t)ic*nz + k] = src[k];
     }
-    std::vector<float> sorted = slice;
+    std::vector<float> sorted;
+    sorted.reserve( slice.size() );
+    for ( float v : slice )
+	if ( std::isfinite(v) )
+	    sorted.push_back( v );
+    if ( sorted.empty() )
+	return QImage();
     std::sort( sorted.begin(), sorted.end() );
     const size_t ns = sorted.size();
     double lo = sorted[ (size_t)(0.02*(double)(ns-1)) ];
@@ -1040,8 +1466,15 @@ QImage uiGeoDevKitInvDlg::renderSection( const GeoDevInv::Grid3D& grid,
     {
 	for ( int k=0; k<nz; k++ )
 	{
-	    const double v = ( (double)slice[(size_t)ic*nz + k] - lo )/(hi-lo);
-	    const QRgb col = rainbowColor( v );
+	    const float fv = slice[(size_t)ic*nz + k];
+	    QRgb col;
+	    if ( std::isfinite(fv) )
+	    {
+		const double v = ( (double)fv - lo )/(hi-lo);
+		col = rainbowColor( v );
+	    }
+	    else
+		col = qRgb( 18, 22, 28 );	// 无数据置空
 	    for ( int dy=0; dy<sy; dy++ )
 	    {
 		QRgb* line = (QRgb*)img.scanLine( k*sy + dy );
@@ -1217,16 +1650,115 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	}
     }
 
+    // 反演算法 / BLI 参数 / 前缀 / 输出选择
+    const QByteArray algenv = qgetenv( "OD_GEODEVKIT_INV_ALG" );
+    if ( !algenv.isEmpty() )
+    {
+	const QString a = QString::fromLatin1( algenv ).trimmed().toLower();
+	if ( a=="bli" || a=="bayes" || a=="bayesian" )
+	    algcombo_->setCurrentIndex( 2 );
+	else if ( a=="wiener" )
+	    algcombo_->setCurrentIndex( 1 );
+	else
+	    algcombo_->setCurrentIndex( 0 );
+    }
+    const QByteArray prefenv = qgetenv( "OD_GEODEVKIT_INV_PREFIX" );
+    if ( !prefenv.isEmpty() )
+	prefixfld_->setText( QString::fromLocal8Bit( prefenv.constData() ) );
+    const QByteArray trendenv = qgetenv( "OD_GEODEVKIT_INV_TREND" );
+    if ( !trendenv.isEmpty() )
+    {
+	const QString ts = QString::fromLocal8Bit(
+				trendenv.constData() ).trimmed();
+	if ( ts.compare(QStringLiteral("well"),Qt::CaseInsensitive)==0 )
+	    trendcombo_->setCurrentIndex( 0 );
+	else
+	{
+	    for ( int i=0; i<trendcubecombo_->count(); i++ )
+	    {
+		if ( trendcubecombo_->itemText(i).contains(ts,Qt::CaseInsensitive) ||
+		     trendcubecombo_->itemData(i).toString()==ts )
+		{
+		    trendcubecombo_->setCurrentIndex( i );
+		    trendcombo_->setCurrentIndex( 1 );
+		    break;
+		}
+	    }
+	}
+    }
+    struct EnvBLI { const char* env; QDoubleSpinBox* w; };
+    const EnvBLI blispins[] = {
+	{ "OD_GEODEVKIT_INV_AISTD",	aistdfld_ },
+	{ "OD_GEODEVKIT_INV_CORRDIST",	corrdistfld_ },
+	{ "OD_GEODEVKIT_INV_NOISEPCT",	noisepctfld_ },
+	{ "OD_GEODEVKIT_INV_CUTOFF",	cutofffld_ }
+    };
+    for ( const EnvBLI& e : blispins )
+    {
+	const QByteArray v = qgetenv( e.env );
+	if ( !v.isEmpty() ) e.w->setValue( v.toDouble() );
+    }
+    if ( filterchk_ )
+	filterchk_->setChecked( qgetenv("OD_GEODEVKIT_INV_FILTER")=="1" );
+    if ( preservechk_ )
+	preservechk_->setChecked( qgetenv("OD_GEODEVKIT_INV_PRESERVE")=="1" );
+    {
+	const QByteArray outenv = qgetenv( "OD_GEODEVKIT_INV_OUT" );
+	if ( !outenv.isEmpty() )
+	{
+	    const QString outs = QString::fromLatin1( outenv ).toLower();
+	    outipchk_->setChecked( outs.contains("ip") || outs.contains("ai") );
+	    outreschk_->setChecked( outs.contains("res") );
+	    outsynchk_->setChecked( outs.contains("syn") );
+	    outrelchk_->setChecked( outs.contains("rel") );
+	}
+    }
+    const QByteArray wvenv = qgetenv( "OD_GEODEVKIT_INV_WVLT" );
+    if ( !wvenv.isEmpty() && wavcombo_ )
+    {
+	const QString ws = QString::fromLocal8Bit(
+				wvenv.constData() ).trimmed();
+	int wi = -1;
+	for ( int i=1; i<wavcombo_->count(); i++ )
+	{
+	    if ( wavcombo_->itemText(i).contains(ws,Qt::CaseInsensitive) ||
+		 wavcombo_->itemData(i).toString()==ws )
+	    {
+		wi = i;
+		break;
+	    }
+	}
+	if ( wi<0 && QFileInfo::exists(ws) )
+	{
+	    wavcombo_->addItem( QFileInfo(ws).fileName(), ws );
+	    wi = wavcombo_->count()-1;
+	}
+	if ( wi>=0 )
+	    wavcombo_->setCurrentIndex( wi );
+	logMsg( QStringLiteral("[自动验收] 子波选择：%1").arg(wavcombo_->currentText()) );
+    }
+    updateAlgVisibility();
+
     runTie();
     if ( !tie_.ok )
 	logMsg( QStringLiteral("[自动验收] 井震标定失败，终止后续步骤") );
     else
     {
-	runLowFreq();
-	if ( lf_.ok )
-	    runInversion();
+	const bool bliMode = algcombo_->currentIndex()==2;
+	const bool cubeTrend = trendcombo_->currentData().toString()==
+			       QStringLiteral("cube");
+	if ( bliMode && cubeTrend )
+	{
+	    runInversion();	// 趋势来自工区趋势体，无需②低频模型
+	}
 	else
-	    logMsg( QStringLiteral("[自动验收] 低频模型失败，跳过反演") );
+	{
+	    runLowFreq();
+	    if ( bliMode || lf_.ok )
+		runInversion();
+	    else
+		logMsg( QStringLiteral("[自动验收] 低频模型失败，跳过反演") );
+	}
     }
     if ( res_.ok && qgetenv("OD_GEODEVKIT_INV_WRITE")=="1" )
 	writeToSurvey();
@@ -1274,6 +1806,30 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
     if ( res_.ok )
     {
 	txt += "inv_alg=" + res_.alg.toUtf8() + "\n";
+	txt += "inv_is_bli=" + QByteArray::number( res_.is_bli ? 1 : 0 ) + "\n";
+	if ( res_.is_bli )
+	{
+	    txt += "inv_rms_seis=" + QByteArray::number( res_.rms_seis, 'g', 8 ) + "\n";
+	    txt += "inv_rms_syn=" + QByteArray::number( res_.rms_syn, 'g', 8 ) + "\n";
+	    txt += "inv_rms_resid=" + QByteArray::number( res_.rms_resid, 'g', 8 ) + "\n";
+	    txt += "inv_syn_pct=" + QByteArray::number(
+		100.0*res_.rms_syn/std::max(1e-9,res_.rms_seis), 'g', 8 ) + "\n";
+	    txt += "inv_resid_pct=" + QByteArray::number(
+		100.0*res_.rms_resid/std::max(1e-9,res_.rms_seis), 'g', 8 ) + "\n";
+	    txt += "inv_trace_corr=" + QByteArray::number( res_.trace_corr_mean, 'g', 8 ) + "\n";
+	    txt += "inv_pert_rms=" + QByteArray::number( res_.pert_rms, 'g', 8 ) + "\n";
+	    txt += "inv_pert_pct=" + QByteArray::number( res_.pert_pct, 'g', 8 ) + "\n";
+	    txt += "inv_noise_sigma=" + QByteArray::number( res_.noise_sigma, 'g', 8 ) + "\n";
+	    txt += "bli_trend=" + ( trendcombo_->currentData().toString()=="cube"
+		    ? trendcubecombo_->currentText() : QStringLiteral("well-model") ).toUtf8() + "\n";
+	    txt += "bli_aistd=" + QByteArray::number( aistdfld_->value(), 'g', 8 ) + "\n";
+	    txt += "bli_corrdist=" + QByteArray::number( corrdistfld_->value(), 'g', 8 ) + "\n";
+	    txt += "bli_noisepct=" + QByteArray::number( noisepctfld_->value(), 'g', 8 ) + "\n";
+	    txt += "bli_cutoff=" + QByteArray::number( cutofffld_->value(), 'g', 8 ) + "\n";
+	    txt += "bli_filter=" + QByteArray::number( filterchk_->isChecked() ? 1 : 0 ) + "\n";
+	    txt += "bli_preserve=" + QByteArray::number( preservechk_->isChecked() ? 1 : 0 ) + "\n";
+	    txt += "bli_wavelet=" + wavcombo_->currentText().toUtf8() + "\n";
+	}
 	txt += "inv_ninl=" + QByteArray::number( res_.grid.ninl() ) + "\n";
 	txt += "inv_ncrl=" + QByteArray::number( res_.grid.ncrl() ) + "\n";
 	txt += "inv_ntr=" + QByteArray::number( (qulonglong)res_.grid.ntr() ) + "\n";

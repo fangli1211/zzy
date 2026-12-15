@@ -69,6 +69,7 @@ ________________________________________________________________________
 #include <complex>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <vector>
 
 
@@ -734,6 +735,82 @@ static bool solveLinear( int n, std::vector<double>& A, std::vector<double>& b,
 	x[r] = acc/A[(size_t)r*n + r];
     }
     return true;
+}
+
+
+static bool choleskyFactor( int n, std::vector<double>& A )
+{
+    // 原位 Cholesky 分解，A 下三角存放 L（A = L·Lᵀ）
+    for ( int i=0; i<n; i++ )
+    {
+	for ( int j=0; j<=i; j++ )
+	{
+	    double s = A[(size_t)i*n + j];
+	    for ( int k=0; k<j; k++ )
+		s -= A[(size_t)i*n + k]*A[(size_t)j*n + k];
+	    if ( i==j )
+	    {
+		if ( !(s>0.0) || !std::isfinite(s) )
+		    return false;
+		A[(size_t)i*n + j] = std::sqrt( s );
+	    }
+	    else
+		A[(size_t)i*n + j] = s/A[(size_t)j*n + j];
+	}
+    }
+    return true;
+}
+
+
+static void choleskySolve( int n, const std::vector<double>& L,
+			   const double* b, double* x )
+{
+    // 解 (L Lᵀ) x = b
+    for ( int i=0; i<n; i++ )
+    {
+	double s = b[i];
+	for ( int k=0; k<i; k++ )
+	    s -= L[(size_t)i*n + k]*x[k];
+	x[i] = s/L[(size_t)i*n + i];
+    }
+    for ( int i=n-1; i>=0; i-- )
+    {
+	double s = x[i];
+	for ( int k=i+1; k<n; k++ )
+	    s -= L[(size_t)k*n + i]*x[k];
+	x[i] = s/L[(size_t)i*n + i];
+    }
+}
+
+
+/*! 零相位低通滤波（频率域 Butterworth 幅度响应），用于趋势滤波与
+    Preserve Input Low Frequencies 的高低频分离。 */
+static void lowPassTrace( const float* in, int n, double dt, double cutoffHz,
+			  std::vector<float>& out )
+{
+    out.resize( (size_t)n );
+    if ( n<2 || cutoffHz<=0.0 || dt<=0.0 )
+    {
+	for ( int i=0; i<n; i++ )
+	    out[(size_t)i] = in[i];
+	return;
+    }
+    const int N = nextPow2( 2*n );
+    std::vector<std::complex<float>> a( N, std::complex<float>(0.f,0.f) );
+    for ( int i=0; i<n; i++ )
+	a[i] = std::complex<float>( in[i], 0.f );
+    fftRadix2( a, false );
+    for ( int k=0; k<N; k++ )
+    {
+	const int kk = k<=N/2 ? k : N-k;
+	const double f = (double)kk/((double)N*dt);
+	const double r = f/cutoffHz;
+	const double h = 1.0/std::sqrt( 1.0 + std::pow(r, 8.0) );
+	a[k] *= (float)h;
+    }
+    fftRadix2( a, true );
+    for ( int i=0; i<n; i++ )
+	out[(size_t)i] = a[i].real();
 }
 
 
@@ -1476,6 +1553,866 @@ bool GeoDevInv::buildLowFreqModel( const Grid3D& grid,
     rpt += QStringLiteral("  背景 Vp/Vs 范围：%1 ~ %2\n")
 		.arg( rMin, 0, 'f', 3 ).arg( rMax, 0, 'f', 3 );
     rpt += QStringLiteral("  耗时：%1 s\n").arg( tm.elapsed()/1000.0, 0, 'f', 2 );
+    report = rpt;
+    return true;
+}
+
+
+bool GeoDevInv::buildTrendCubeModel( const QString& cubekey, const Grid3D& grid,
+				     LowFreqModel& model, QString& report )
+{
+    model = LowFreqModel();
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<2 )
+    {
+	report = QStringLiteral("趋势体模型：网格无效");
+	return false;
+    }
+    MultiID mid;
+    if ( !parseMid(cubekey, mid) )
+    {
+	report = QStringLiteral("趋势体模型：无效地震体标识");
+	return false;
+    }
+    PtrMan<IOObj> ioobj = IOM().get( mid );
+    if ( !ioobj )
+    {
+	report = QStringLiteral("趋势体模型：工区数据库中找不到该数据集");
+	return false;
+    }
+    QString err;
+    if ( !verifyTimeVolume(*ioobj, err) )
+    {
+	report = QStringLiteral("趋势体模型：%1").arg( err );
+	return false;
+    }
+
+    QElapsedTimer tm;
+    tm.start();
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    const int nz = grid.nz;
+    const size_t total = grid.total();
+    model.grid = grid;
+    model.ln_ai.assign( total, 0.f );
+    model.vpvs.assign( total, 1.73f );
+    std::vector<unsigned char> got( total, 0 );
+    int ntr = 0, nsamp = 0;
+
+    {
+	SeisTrcReader rdr( mid, Seis::Vol );
+	rdr.forceFloatData();
+	if ( !rdr.prepareWork() )
+	{
+	    report = QStringLiteral("趋势体模型：无法打开地震体读取器");
+	    return false;
+	}
+	SeisTrc trc;
+	while ( rdr.get(trc) )
+	{
+	    const BinID bid = trc.info().binID();
+	    const int di = bid.inl() - grid.inl0;
+	    const int dc = bid.crl() - grid.crl0;
+	    if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 )
+		continue;
+	    const int il = di/grid.inlstep;
+	    const int ic = dc/grid.crlstep;
+	    if ( il>=ninl || ic>=ncrl )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    const double st = trc.info().sampling_.start_;
+	    const double sdt = trc.info().sampling_.step_;
+	    if ( sdt<=0.0 )
+		continue;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		const double t = (double)grid.t0 + (double)k*(double)grid.dt;
+		const float v = sampleTrcAt( trc, t, st, sdt );
+		if ( std::isfinite(v) && v>1.f && v<1e9f )
+		{
+		    model.ln_ai[base+k] = (float)std::log( (double)v );
+		    got[base+k] = 1;
+		    nsamp++;
+		}
+	    }
+	    ntr++;
+	}
+    }
+    if ( ntr<1 )
+    {
+	report = QStringLiteral("趋势体模型：地震体与网格范围不重叠");
+	return false;
+    }
+
+    // 缺失采样（边界无效值/空道）按所在时间层有效均值填补
+    std::vector<double> lsum( nz, 0.0 );
+    std::vector<int> lcnt( nz, 0 );
+    for ( int il=0; il<ninl; il++ )
+    {
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( got[base+k] )
+		{
+		    lsum[k] += (double)model.ln_ai[base+k];
+		    lcnt[k]++;
+		}
+	    }
+	}
+    }
+    double gsum = 0.0;
+    int gcnt = 0;
+    for ( int k=0; k<nz; k++ )
+    {
+	if ( lcnt[k]>0 )
+	{
+	    gsum += lsum[k];
+	    gcnt += lcnt[k];
+	}
+    }
+    if ( gcnt<1 )
+    {
+	report = QStringLiteral("趋势体模型：网格内没有正的阻抗有效值");
+	return false;
+    }
+    const double gmean = gsum/(double)gcnt;
+    size_t nfilled = 0;
+    double aiSum = 0.0, aiMin = 1e300, aiMax = -1e300;
+    for ( int il=0; il<ninl; il++ )
+    {
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( !got[base+k] )
+		{
+		    model.ln_ai[base+k] = (float)( lcnt[k]>0
+			? lsum[k]/(double)lcnt[k] : gmean );
+		    nfilled++;
+		}
+		const double aiv = std::exp( (double)model.ln_ai[base+k] );
+		aiSum += aiv;
+		aiMin = std::min( aiMin, aiv );
+		aiMax = std::max( aiMax, aiv );
+	    }
+	}
+    }
+    model.ok = true;
+    model.valid = got;
+
+    QString rpt;
+    rpt += QStringLiteral("趋势体低频模型（作为 BLI 先验趋势 ln(AI)）\n");
+    rpt += QStringLiteral("  趋势体：%1  (%2)\n")
+		.arg( cubekey )
+		.arg( QString::fromLocal8Bit(ioobj->name().buf()) );
+    rpt += QStringLiteral("  网格：inline %1..%2 step %3 (%4)，"
+			  "xline %5..%6 step %7 (%8)，z %9 样点 dt=%10 ms\n")
+		.arg( grid.inl0 ).arg( grid.inl1 ).arg( grid.inlstep ).arg( ninl )
+		.arg( grid.crl0 ).arg( grid.crl1 ).arg( grid.crlstep ).arg( ncrl )
+		.arg( nz ).arg( grid.dt*1000.f, 0, 'f', 2 );
+    rpt += QStringLiteral("  读取道数：%1，有效采样：%2，趋势未覆盖（内部层均值填补、"
+			  "输出置空）：%3\n")
+		.arg( ntr ).arg( nsamp ).arg( (int)nfilled );
+    rpt += QStringLiteral("  趋势 AI：min %1e6，max %2e6，mean %3e6\n")
+		.arg( aiMin/1e6, 0, 'f', 3 ).arg( aiMax/1e6, 0, 'f', 3 )
+		.arg( (aiSum/(double)total)/1e6, 0, 'f', 3 );
+    rpt += QStringLiteral("  耗时：%1 s\n").arg( tm.elapsed()/1000.0, 0, 'f', 2 );
+    report = rpt;
+    return true;
+}
+
+
+bool GeoDevInv::loadWaveletFile( const QString& fn, float grid_dt,
+				 std::vector<float>& wavelet, int& shift,
+				 QString& report )
+{
+    wavelet.clear();
+    shift = 0;
+    QFile f( fn );
+    if ( !f.open(QIODevice::ReadOnly) )
+    {
+	report = QStringLiteral("无法打开子波文件：%1").arg( fn );
+	return false;
+    }
+    const QString txt = QString::fromLatin1( f.readAll() );
+    f.close();
+    const QStringList lines = txt.split( QLatin1Char('\n') );
+    int L = -1;
+    int hdrEnd = -1;
+    double firstIdx = 0.0, srMs = 0.0;
+    QString wname;
+    for ( int i=0; i<lines.size(); i++ )
+    {
+	const QString ln = lines[i].trimmed();
+	if ( ln.startsWith(QStringLiteral("Name:")) )
+	    wname = ln.mid(5).trimmed();
+	else if ( ln.startsWith(QStringLiteral("Length:")) )
+	    L = ln.mid(7).trimmed().toInt();
+	else if ( ln.startsWith(QStringLiteral("Index First Sample:")) )
+	    firstIdx = ln.mid(19).trimmed().toDouble();
+	else if ( ln.startsWith(QStringLiteral("Sample Rate:")) )
+	    srMs = ln.mid(12).trimmed().toDouble();
+	else if ( ln==QStringLiteral("!") && ( L>0 || srMs>0 ) )
+	{
+	    hdrEnd = i;
+	    break;
+	}
+    }
+    if ( hdrEnd<0 || L<1 )
+    {
+	report = QStringLiteral("子波文件格式无法识别（缺少 Length/分隔符）：%1").arg( fn );
+	return false;
+    }
+    std::vector<double> vals;
+    vals.reserve( (size_t)L );
+    for ( int i=hdrEnd+1; i<lines.size() && (int)vals.size()<L; i++ )
+    {
+	const QString ln = lines[i].trimmed();
+	if ( ln.isEmpty() )
+	    continue;
+	if ( ln==QStringLiteral("!") )
+	    break;
+	bool ok = false;
+	const double v = ln.toDouble( &ok );
+	if ( ok )
+	    vals.push_back( v );
+    }
+    if ( vals.empty() )
+    {
+	report = QStringLiteral("子波文件中没有采样值：%1").arg( fn );
+	return false;
+    }
+    if ( (int)vals.size()<L )
+	L = (int)vals.size();
+    if ( srMs<=0.0 )
+	srMs = (double)grid_dt*1000.0;
+    const double gdtMs = (double)grid_dt*1000.0;
+    if ( std::fabs( srMs-gdtMs )<0.01 )
+    {
+	wavelet.resize( (size_t)L );
+	for ( int i=0; i<L; i++ )
+	    wavelet[(size_t)i] = (float)vals[(size_t)i];
+	shift = (int)std::llround( firstIdx );
+    }
+    else
+    {
+	// 重采样到网格 dt，保持首样点时间不变
+	const double tStartMs = firstIdx*srMs;
+	const double tEndMs = (firstIdx+(double)(L-1))*srMs;
+	const int newFirst = (int)std::llround( tStartMs/gdtMs );
+	const int newLast = (int)std::llround( tEndMs/gdtMs );
+	const int newL = std::max( 1, newLast-newFirst+1 );
+	wavelet.assign( (size_t)newL, 0.f );
+	for ( int k=0; k<newL; k++ )
+	{
+	    const double tMs = (double)(newFirst+k)*gdtMs;
+	    const double pos = (tMs-tStartMs)/srMs;
+	    if ( pos<-1e-6 || pos>(double)(L-1)+1e-6 )
+		continue;
+	    const int i0 = std::max( 0, std::min( L-1, (int)std::floor(pos+1e-9) ) );
+	    const int i1 = std::min( L-1, i0+1 );
+	    const double fr = clampD( pos-(double)i0, 0.0, 1.0 );
+	    wavelet[(size_t)k] = (float)( vals[(size_t)i0]*(1.0-fr) +
+					  vals[(size_t)i1]*fr );
+	}
+	shift = newFirst;
+    }
+    double pk = 0.0, e2 = 0.0;
+    for ( float v : wavelet )
+    {
+	pk = std::max( pk, (double)std::fabs(v) );
+	e2 += (double)v*(double)v;
+    }
+    report = QStringLiteral("已读取子波文件：%1（%2，%3 点，首样点 %4，采样率 %5 ms）"
+			    " → 网格 %6 点，首样点 %7 样点，峰值 %8，RMS %9")
+		.arg( fn ).arg( wname.isEmpty() ? QStringLiteral("未命名") : wname )
+		.arg( L ).arg( firstIdx, 0, 'f', 0 ).arg( srMs, 0, 'f', 2 )
+		.arg( (int)wavelet.size() ).arg( shift )
+		.arg( pk, 0, 'f', 1 )
+		.arg( std::sqrt( e2/std::max(1,(int)wavelet.size()) ), 0, 'f', 1 );
+    return true;
+}
+
+
+bool GeoDevInv::runBayesianInversion( const QString& seikey, const Grid3D& grid,
+		      const std::vector<float>& wavelet, int wavelet_shift,
+		      const LowFreqModel& trend, const BLIParams& prm,
+		      const WellProfile* tie,
+		      InversionResult& res, QString& report,
+		      const std::function<void(int,int)>& progress )
+{
+    res = InversionResult();
+    res.grid = grid;
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<2 )
+    {
+	report = QStringLiteral("BLI：网格无效");
+	return false;
+    }
+    if ( wavelet.empty() )
+    {
+	report = QStringLiteral("BLI：缺少子波");
+	return false;
+    }
+    if ( !trend.ok || trend.ln_ai.size()!=grid.total() )
+    {
+	report = QStringLiteral("BLI：趋势模型缺失或与网格尺寸不一致");
+	return false;
+    }
+    if ( trend.grid.ninl()!=grid.ninl() || trend.grid.ncrl()!=grid.ncrl() ||
+	 trend.grid.nz!=grid.nz || trend.grid.inl0!=grid.inl0 ||
+	 trend.grid.crl0!=grid.crl0 )
+    {
+	report = QStringLiteral("BLI：趋势模型网格与反演网格不一致");
+	return false;
+    }
+    MultiID mid;
+    if ( !parseMid(seikey, mid) )
+    {
+	report = QStringLiteral("BLI：无效地震体标识");
+	return false;
+    }
+    PtrMan<IOObj> ioobj = IOM().get( mid );
+    if ( !ioobj )
+    {
+	report = QStringLiteral("BLI：工区数据库中找不到地震体");
+	return false;
+    }
+    QString err;
+    if ( !verifyTimeVolume(*ioobj, err) )
+    {
+	report = QStringLiteral("BLI：%1").arg( err );
+	return false;
+    }
+
+    QElapsedTimer tm;
+    tm.start();
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    const int nz = grid.nz;
+    const size_t total = grid.total();
+    const double dt = (double)grid.dt;
+
+    //---- 趋势统计与先验相对标准差 -------------------------------------
+    double trendSum = 0.0;
+    size_t trendCnt = 0;
+    for ( float lv : trend.ln_ai )
+    {
+	if ( !std::isfinite(lv) )
+	    continue;
+	const double aiv = std::exp( (double)lv );
+	if ( !std::isfinite(aiv) || aiv<=0.0 )
+	    continue;
+	trendSum += aiv;
+	trendCnt++;
+    }
+    if ( trendCnt<1 || trendSum<=0.0 )
+    {
+	report = QStringLiteral("BLI：趋势模型没有有效数值");
+	return false;
+    }
+    const double trendMean = trendSum/(double)trendCnt;
+    const double sigmaM = std::max( (double)prm.ai_std, 1e-6 )/trendMean;
+
+    //---- 子波卷积算子与线性化正演矩阵 G = W·D -------------------------
+    WaveletOp op;
+    op.init( nz, wavelet, wavelet_shift );
+    if ( op.norm2<=0.f )
+    {
+	report = QStringLiteral("BLI：子波无效（能量为零）");
+	return false;
+    }
+    std::vector<std::complex<float>> buf;
+    std::vector<double> G( (size_t)nz*nz, 0.0 );
+    std::vector<float> rvec( nz ), svec( nz );
+    for ( int j=0; j<nz; j++ )
+    {
+	std::fill( rvec.begin(), rvec.end(), 0.f );
+	// r_i = 0.5*(m_{i+1} - m_i), 行内 m = ln(AI) - ln(trend)
+	if ( j-1>=0 )
+	    rvec[j-1] += 0.5f;
+	if ( j<=nz-2 )
+	    rvec[j] -= 0.5f;
+	op.apply( rvec.data(), svec.data(), false, buf );
+	for ( int i=0; i<nz; i++ )
+	    G[(size_t)i*nz + j] = (double)svec[i];
+    }
+
+    //---- 先验协方差核 K（高斯垂向相关） ------------------------------
+    const double tau = (double)prm.corr_dist_ms/1000.0;
+    std::vector<double> K( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+    {
+	for ( int j=0; j<nz; j++ )
+	{
+	    if ( tau>1e-9 )
+	    {
+		const double d = (double)(i-j)*dt/tau;
+		K[(size_t)i*nz + j] = std::exp( -0.5*d*d );
+	    }
+	    else
+		K[(size_t)i*nz + j] = ( i==j ? 1.0 : 0.0 );
+	}
+    }
+
+    //---- 第一遍：统计地震 RMS / 标准差（用于噪声协方差） --------------
+    double sumS = 0.0, sumS2 = 0.0;
+    size_t nS = 0;
+    {
+	SeisTrcReader rdr1( mid, Seis::Vol );
+	rdr1.forceFloatData();
+	if ( !rdr1.prepareWork() )
+	{
+	    report = QStringLiteral("BLI：无法打开地震体读取器");
+	    return false;
+	}
+	SeisTrc trc1;
+	while ( rdr1.get(trc1) )
+	{
+	    const BinID bid = trc1.info().binID();
+	    const int di = bid.inl() - grid.inl0;
+	    const int dc = bid.crl() - grid.crl0;
+	    if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 )
+		continue;
+	    const int il = di/grid.inlstep;
+	    const int ic = dc/grid.crlstep;
+	    if ( il>=ninl || ic>=ncrl )
+		continue;
+	    const double st = trc1.info().sampling_.start_;
+	    const double sdt = trc1.info().sampling_.step_;
+	    if ( sdt<=0.0 )
+		continue;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		const double t = (double)grid.t0 + (double)k*dt;
+		const float v = sampleTrcAt( trc1, t, st, sdt );
+		if ( std::isfinite(v) )
+		{
+		    sumS += (double)v;
+		    sumS2 += (double)v*(double)v;
+		    nS++;
+		}
+	    }
+	}
+    }
+    if ( nS<1 )
+    {
+	report = QStringLiteral("BLI：地震体在网格内没有有效采样");
+	return false;
+    }
+    const double sMean = sumS/(double)nS;
+    double sVar = sumS2/(double)nS - sMean*sMean;
+    if ( sVar<0.0 )
+	sVar = 0.0;
+    const double seisStd = std::sqrt( sVar );
+    res.rms_seis = std::sqrt( sumS2/(double)nS );
+    double sigmaD = (double)prm.noise_pct/100.0 * seisStd;
+    const double sigmaFloor = 1e-6*std::max( 1.0, res.rms_seis );
+    if ( sigmaD<sigmaFloor )
+	sigmaD = sigmaFloor;
+    res.noise_sigma = sigmaD;
+
+    //---- H = σ_m² G K Gᵀ + σ_d² I，Cholesky 预计算滤波器 A ------------
+    std::vector<double> GK( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+    {
+	const double* Gi = &G[(size_t)i*nz];
+	for ( int k=0; k<nz; k++ )
+	{
+	    const double* Kk = &K[(size_t)k*nz];
+	    double s = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		s += Gi[j]*Kk[j];
+	    GK[(size_t)i*nz + k] = s;
+	}
+    }
+    std::vector<double> H( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+    {
+	for ( int l=0; l<=i; l++ )
+	{
+	    const double* GKi = &GK[(size_t)i*nz];
+	    const double* Gl = &G[(size_t)l*nz];
+	    double s = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		s += GKi[j]*Gl[j];
+	    s *= sigmaM*sigmaM;
+	    if ( i==l )
+		s += sigmaD*sigmaD;
+	    H[(size_t)i*nz + l] = s;
+	    H[(size_t)l*nz + i] = s;
+	}
+    }
+    std::vector<double> L = H;
+    if ( !choleskyFactor( nz, L ) )
+    {
+	report = QStringLiteral("BLI：后验协方差矩阵奇异（Cholesky 分解失败）");
+	return false;
+    }
+    // solve H·B = σ_m²·G·K，A = Bᵀ；后验均值 m̂ = A·d
+    std::vector<double> A( (size_t)nz*nz, 0.0 );
+    std::vector<double> rhs( nz ), sol( nz );
+    for ( int col=0; col<nz; col++ )
+    {
+	for ( int i=0; i<nz; i++ )
+	    rhs[i] = sigmaM*sigmaM*GK[(size_t)i*nz + col];
+	choleskySolve( nz, L, rhs.data(), sol.data() );
+	for ( int i=0; i<nz; i++ )
+	    A[(size_t)col*nz + i] = sol[i];
+    }
+
+    //---- 逐道反演 ------------------------------------------------------
+    res.ai.assign( total, 0.f );
+    res.vpvs.assign( total, 1.73f );
+    res.residual.assign( total, 0.f );
+    res.synthetic.assign( total, 0.f );
+    res.rel_ai.assign( total, 0.f );
+    std::vector<unsigned char> done( total, 0 );
+    const bool hasMask = !trend.valid.empty() && trend.valid.size()==total;
+    const float nanf = std::numeric_limits<float>::quiet_NaN();
+
+    std::vector<float> d( nz ), syn( nz ), resTrace( nz );
+    std::vector<float> mu( nz ), muUse, lnInv( nz ), mhat( nz ), lnFinal;
+    std::vector<float> lp1, lp2;
+
+    int nproc = 0;
+    double gSyn2 = 0.0, gRes2 = 0.0, gSeis2 = 0.0, gPert2 = 0.0;
+    long gN = 0, gCorrN = 0;
+    double gCorrSum = 0.0;
+    double aiSum = 0.0, aiMin = 1e300, aiMax = -1e300;
+
+    SeisTrcReader rdr( mid, Seis::Vol );
+    rdr.forceFloatData();
+    if ( !rdr.prepareWork() )
+    {
+	report = QStringLiteral("BLI：无法打开地震体读取器");
+	return false;
+    }
+    SeisTrc trc;
+    while ( rdr.get(trc) )
+    {
+	const BinID bid = trc.info().binID();
+	const int di = bid.inl() - grid.inl0;
+	const int dc = bid.crl() - grid.crl0;
+	if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 )
+	    continue;
+	const int il = di/grid.inlstep;
+	const int ic = dc/grid.crlstep;
+	if ( il>=ninl || ic>=ncrl )
+	    continue;
+	const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	const double st = trc.info().sampling_.start_;
+	const double sdt = trc.info().sampling_.step_;
+	if ( sdt<=0.0 )
+	    continue;
+
+	for ( int k=0; k<nz; k++ )
+	{
+	    const double t = (double)grid.t0 + (double)k*dt;
+	    float v = sampleTrcAt( trc, t, st, sdt );
+	    if ( !std::isfinite(v) )
+		v = 0.f;
+	    d[k] = v;
+	    float lv = trend.ln_ai[base+k];
+	    if ( !std::isfinite(lv) )
+		lv = (float)std::log( std::max( trendMean, 1.0 ) );
+	    mu[k] = lv;
+	}
+	if ( prm.filter_trends )
+	    lowPassTrace( mu.data(), nz, dt, (double)prm.cutoff_hz, muUse );
+	else
+	    muUse = mu;
+
+	// m̂ = A·d
+	for ( int i=0; i<nz; i++ )
+	{
+	    const double* Ai = &A[(size_t)i*nz];
+	    double acc = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		acc += Ai[j]*(double)d[j];
+	    mhat[i] = (float)clampD( acc, -0.8, 0.8 );
+	    lnInv[i] = muUse[i] + mhat[i];
+	}
+	// 合成地震与残差
+	for ( int i=0; i<nz; i++ )
+	{
+	    const double* Gi = &G[(size_t)i*nz];
+	    double acc = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		acc += Gi[j]*(double)mhat[j];
+	    syn[i] = (float)acc;
+	    resTrace[i] = d[i] - syn[i];
+	}
+	// 低频来源选择
+	if ( prm.preserve_low_freq )
+	{
+	    lowPassTrace( lnInv.data(), nz, dt, (double)prm.cutoff_hz, lp1 );
+	    lowPassTrace( mu.data(), nz, dt, (double)prm.cutoff_hz, lp2 );
+	    lnFinal.resize( nz );
+	    for ( int k=0; k<nz; k++ )
+		lnFinal[k] = lp2[k] + ( lnInv[k] - lp1[k] );
+	}
+	else
+	    lnFinal = lnInv;
+
+	// 输出道与统计（trend 有效掩膜外输出置空 NaN）
+	for ( int k=0; k<nz; k++ )
+	{
+	    if ( hasMask && !trend.valid[base+k] )
+	    {
+		res.ai[base+k] = nanf;
+		res.synthetic[base+k] = nanf;
+		res.residual[base+k] = nanf;
+		res.rel_ai[base+k] = nanf;
+		res.vpvs[base+k] = 1.73f;
+		done[base+k] = 2;
+		continue;
+	    }
+	    const double muOrig = (double)mu[k];
+	    const double trendAI = std::exp( muOrig );
+	    const double rel = std::exp( clampD( (double)lnFinal[k] - muOrig,
+						 -5.0, 5.0 ) ) - 1.0;
+	    double aiv = trendAI*(1.0 + rel);
+	    if ( !std::isfinite(aiv) || aiv<=0.0 )
+		aiv = trendAI;
+	    const float af = (float)aiv;
+	    res.ai[base+k] = af;
+	    res.synthetic[base+k] = syn[k];
+	    res.residual[base+k] = resTrace[k];
+	    res.rel_ai[base+k] = (float)rel;
+	    const float rr = std::isfinite(trend.vpvs[base+k]) &&
+			     trend.vpvs[base+k]>0.0f
+			     ? trend.vpvs[base+k] : 1.73f;
+	    res.vpvs[base+k] = rr;
+	    done[base+k] = 1;
+
+	    aiSum += aiv;
+	    aiMin = std::min( aiMin, aiv );
+	    aiMax = std::max( aiMax, aiv );
+	    const double pert = aiv - trendAI;
+	    gPert2 += pert*pert;
+	    gSeis2 += (double)d[k]*(double)d[k];
+	    gSyn2 += (double)syn[k]*(double)syn[k];
+	    gRes2 += (double)resTrace[k]*(double)resTrace[k];
+	    gN++;
+	}
+	// 逐道合成-地震相关系数（仅统计有效样点，按均值校正）
+	{
+	    double td = 0.0, ts = 0.0;
+	    int ncnt = 0;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( done[base+k]!=1 )
+		    continue;
+		td += (double)d[k];
+		ts += (double)syn[k];
+		ncnt++;
+	    }
+	    if ( ncnt>=8 )
+	    {
+		const double md = td/(double)ncnt, ms = ts/(double)ncnt;
+		double vd = 0.0, vs = 0.0, cv = 0.0;
+		for ( int k=0; k<nz; k++ )
+		{
+		    if ( done[base+k]!=1 )
+			continue;
+		    const double dd = (double)d[k]-md;
+		    const double ss = (double)syn[k]-ms;
+		    vd += dd*dd;
+		    vs += ss*ss;
+		    cv += dd*ss;
+		}
+		if ( vd>1e-18 && vs>1e-18 )
+		{
+		    gCorrSum += cv/std::sqrt( vd*vs );
+		    gCorrN++;
+		}
+	    }
+	}
+	nproc++;
+	if ( progress && (nproc%8)==0 )
+	    progress( nproc, (int)(ninl*ncrl) );
+    }
+
+    if ( nproc<1 || gN<1 )
+    {
+	report = QStringLiteral("BLI：读取到 0 道（地震体与网格范围不重叠）");
+	return false;
+    }
+
+    // 缺失道用趋势补齐
+    int nmissing = 0;
+    for ( int il=0; il<ninl; il++ )
+    {
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    if ( done[base] )
+		continue;
+	    nmissing++;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( hasMask && !trend.valid[base+k] )
+		{
+		    res.ai[base+k] = nanf;
+		    res.synthetic[base+k] = nanf;
+		    res.residual[base+k] = nanf;
+		    res.rel_ai[base+k] = nanf;
+		    res.vpvs[base+k] = 1.73f;
+		    continue;
+		}
+		const double lv = std::isfinite(trend.ln_ai[base+k])
+				? (double)trend.ln_ai[base+k] : 0.0;
+		res.ai[base+k] = (float)std::exp( lv );
+		res.synthetic[base+k] = 0.f;
+		res.residual[base+k] = 0.f;
+		res.rel_ai[base+k] = 0.f;
+		res.vpvs[base+k] = std::isfinite(trend.vpvs[base+k]) &&
+				   trend.vpvs[base+k]>0.f
+				   ? trend.vpvs[base+k] : 1.73f;
+	    }
+	}
+    }
+
+    res.is_bli = true;
+    res.ok = true;
+    res.ai_min = (float)aiMin;
+    res.ai_max = (float)aiMax;
+    res.ai_mean = (float)( aiSum/(double)gN );
+    res.ratio_min = 1.73f;
+    res.ratio_max = 1.73f;
+    res.rms_resid = std::sqrt( gRes2/(double)gN );
+    res.rms_syn = std::sqrt( gSyn2/(double)gN );
+    res.trace_corr_mean = gCorrN>0 ? gCorrSum/(double)gCorrN : 0.0;
+    res.pert_rms = std::sqrt( gPert2/(double)gN );
+    res.pert_pct = 100.0*res.pert_rms/trendMean;
+    res.elapsed_s = tm.elapsed()/1000.0;
+    res.alg = QStringLiteral(
+	"贝叶斯线性反演 BLI（LTrace Acoustic 风格：高斯垂向先验 + 噪声协方差）" );
+
+    //---- 井点质控 ------------------------------------------------------
+    double wellCorr = 0.0, wellRmse = 0.0;
+    int wellN = 0;
+    QString qcStr = QStringLiteral("  （未提供标定井，跳过）");
+    if ( tie && tie->ok && !tie->ai.empty() && tie->dt>0.f )
+    {
+	int bil = (int)std::llround(
+	    (double)(tie->inl - grid.inl0)/(double)grid.inlstep );
+	int bic = (int)std::llround(
+	    (double)(tie->crl - grid.crl0)/(double)grid.crlstep );
+	bil = std::max( 0, std::min( ninl-1, bil ) );
+	bic = std::max( 0, std::min( ncrl-1, bic ) );
+	const size_t base = (size_t)( bil*ncrl + bic )*(size_t)nz;
+	if ( done[base] )
+	{
+	    const int tnz = (int)tie->ai.size();
+	    const double tTie0 = tie->time.empty() ? 0.0 : (double)tie->time[0];
+	    const double tTieDt = (double)tie->dt;
+	    std::vector<double> xv, yv;
+	    xv.reserve( (size_t)nz );
+	    yv.reserve( (size_t)nz );
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( hasMask && !trend.valid[base+k] )
+		    continue;
+		const double t = (double)grid.t0 + (double)k*dt;
+		const double pos = (t - tTie0)/tTieDt;
+		if ( pos<0.0 || pos>(double)(tnz-1) )
+		    continue;
+		const int i0 = std::min( tnz-1, (int)std::floor(pos) );
+		const int i1 = std::min( tnz-1, i0+1 );
+		const double fr = pos-(double)i0;
+		const double wv = (double)tie->ai[i0]*(1.0-fr) +
+				  (double)tie->ai[i1]*fr;
+		if ( wv<=0.0 )
+		    continue;
+		xv.push_back( (double)res.ai[base+k] );
+		yv.push_back( wv );
+	    }
+	    const int n = (int)xv.size();
+	    if ( n>=8 )
+	    {
+		double sx=0, sy=0, sxx=0, syy=0, sxy=0;
+		for ( int i=0; i<n; i++ )
+		{
+		    sx += xv[i]; sy += yv[i];
+		    sxx += xv[i]*xv[i]; syy += yv[i]*yv[i];
+		    sxy += xv[i]*yv[i];
+		}
+		const double vx = sxx - sx*sx/(double)n;
+		const double vy = syy - sy*sy/(double)n;
+		if ( vx>0.0 && vy>0.0 )
+		    wellCorr = (sxy - sx*sy/(double)n)/std::sqrt( vx*vy );
+		double mse = 0.0;
+		for ( int i=0; i<n; i++ )
+		{
+		    const double rel = (xv[i]-yv[i])/yv[i];
+		    mse += rel*rel;
+		}
+		wellRmse = std::sqrt( mse/(double)n )*100.0;
+		wellN = n;
+		qcStr = QStringLiteral("  井点质控：井位 (%1,%2) 网格道与测井 AI 相关系数 %3，"
+				       "相对 RMSE %4%，%5 样点")
+			.arg( tie->inl ).arg( tie->crl )
+			.arg( wellCorr, 0, 'f', 4 )
+			.arg( wellRmse, 0, 'f', 2 ).arg( n );
+	    }
+	}
+    }
+    res.well_corr = wellCorr;
+    res.well_rmse = wellRmse;
+    res.well_n = wellN;
+
+    const double synPct = 100.0*res.rms_syn/std::max(1e-9,res.rms_seis);
+    const double resPct = 100.0*res.rms_resid/std::max(1e-9,res.rms_seis);
+    QString rpt;
+    rpt += QStringLiteral("贝叶斯线性反演结果（BLI · 复刻 LTrace Acoustic）\n");
+    rpt += QStringLiteral("  算法：%1\n").arg( res.alg );
+    rpt += QStringLiteral("  模型：d = W·D(m) + e；m = ln(AI) − ln(趋势) ~ N(0, σ_m²K)；"
+			  "D = 0.5·Δ，K = 高斯垂向相关核\n");
+    rpt += QStringLiteral("  参数：AI 标准差 %1（趋势均值 %2e6 → σ_m = %3 相对），"
+			  "垂向相关距离 %4 ms，噪声水平 %5%"
+			  "（地震 std %6 → σ_d %7）\n")
+		.arg( (double)prm.ai_std, 0, 'f', 1 )
+		.arg( trendMean/1e6, 0, 'f', 3 )
+		.arg( sigmaM, 0, 'f', 5 )
+		.arg( (double)prm.corr_dist_ms, 0, 'f', 2 )
+		.arg( (double)prm.noise_pct, 0, 'f', 2 )
+		.arg( seisStd, 0, 'f', 1 )
+		.arg( sigmaD, 0, 'f', 1 );
+    rpt += QStringLiteral("  趋势低通滤波：%1（截止 %2 Hz）；保留输入低频：%3\n")
+		.arg( prm.filter_trends ? QStringLiteral("是") : QStringLiteral("否") )
+		.arg( (double)prm.cutoff_hz, 0, 'f', 2 )
+		.arg( prm.preserve_low_freq ? QStringLiteral("是")
+					    : QStringLiteral("否") );
+    rpt += QStringLiteral("  网格：inline %1..%2 step %3 (%4)，"
+			  "xline %5..%6 step %7 (%8)，z %9 样点 dt=%10 ms，共 %11 道\n")
+		.arg( grid.inl0 ).arg( grid.inl1 ).arg( grid.inlstep ).arg( ninl )
+		.arg( grid.crl0 ).arg( grid.crl1 ).arg( grid.crlstep ).arg( ncrl )
+		.arg( nz ).arg( grid.dt*1000.f, 0, 'f', 2 )
+		.arg( ninl*ncrl );
+    rpt += QStringLiteral("  处理道数：%1（缺失道用趋势补 %2）；子波：%3 点，时移 %4 样点\n")
+		.arg( nproc ).arg( nmissing )
+		.arg( (int)wavelet.size() ).arg( wavelet_shift );
+    if ( hasMask )
+	rpt += QStringLiteral("  趋势有效掩膜：有效样点 %1 / %2（趋势未覆盖区输出置空）\n")
+		.arg( (qlonglong)gN ).arg( (qulonglong)total );
+    rpt += QStringLiteral("  地震 RMS：%1；合成地震 RMS：%2（%3% 地震）；"
+			  "残差 RMS：%4（%5% 地震）；逐道 合成-地震 相关均值：%6\n")
+		.arg( res.rms_seis, 0, 'f', 1 )
+		.arg( res.rms_syn, 0, 'f', 1 ).arg( synPct, 0, 'f', 2 )
+		.arg( res.rms_resid, 0, 'f', 1 ).arg( resPct, 0, 'f', 2 )
+		.arg( res.trace_corr_mean, 0, 'f', 3 );
+    rpt += QStringLiteral("  P 波阻抗 AI：min %1e6，max %2e6，mean %3e6；"
+			  "AI 扰动 RMS %4（%5% 趋势均值）\n")
+		.arg( aiMin/1e6, 0, 'f', 3 )
+		.arg( aiMax/1e6, 0, 'f', 3 )
+		.arg( res.ai_mean/1e6, 0, 'f', 3 )
+		.arg( res.pert_rms, 0, 'f', 1 )
+		.arg( res.pert_pct, 0, 'f', 2 );
+    rpt += qcStr + QStringLiteral("\n");
+    rpt += QStringLiteral("  耗时：%1 s\n").arg( res.elapsed_s, 0, 'f', 2 );
     report = rpt;
     return true;
 }

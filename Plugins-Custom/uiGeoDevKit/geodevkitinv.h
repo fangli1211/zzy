@@ -69,6 +69,7 @@ struct LowFreqModel
     Grid3D		grid;
     std::vector<float>	ln_ai;	// ln(AI) background [ntr*nz]
     std::vector<float>	vpvs;	// Vp/Vs background [ntr*nz]
+    std::vector<unsigned char> valid;	// 每样点趋势有效掩膜；空=全部有效
     bool		ok = false;
 };
 
@@ -85,6 +86,30 @@ struct InversionResult
     float		ratio_min = 0.f, ratio_max = 0.f;
     double		elapsed_s = 0.0;
     QString		alg;
+
+    //---- 贝叶斯线性反演（BLI / LTrace Acoustic 复刻）附加成果 ----
+    bool		is_bli = false;
+    std::vector<float>	residual;	// 地震 − 合成 [ntr*nz]
+    std::vector<float>	synthetic;	// 正演合成地震 [ntr*nz]
+    std::vector<float>	rel_ai;		// 相对扰动 AI/趋势 − 1 [ntr*nz]
+    double		rms_seis = 0.0;
+    double		rms_resid = 0.0;
+    double		rms_syn = 0.0;
+    double		trace_corr_mean = 0.0;
+    double		pert_rms = 0.0;	// AI 扰动均方根（与趋势同量纲）
+    double		pert_pct = 0.0;	// 扰动均方根相对趋势均值 (%)
+    double		noise_sigma = 0.0;	// 噪声标准差 σ_d
+};
+
+/*! LTrace Acoustic Bayesian Linear Inversion 风格参数。 */
+struct BLIParams
+{
+    float		ai_std = 150000.f;	// AI 标准差（与趋势体同量纲）
+    float		corr_dist_ms = 6.f;	// 垂向相关距离 (ms，高斯变差函数)
+    float		noise_pct = 20.f;	// 地震噪声水平（占地震标准差 %）
+    float		cutoff_hz = 8.f;	// 趋势低通截止频率 (Hz)
+    bool		filter_trends = false;	// 反演前低通滤波趋势
+    bool		preserve_low_freq = false; // 低频取趋势、高频取反演
 };
 
 /*! 当前工区可用的三维地震体（name, MultiID字符串） */
@@ -121,6 +146,30 @@ bool	runInversion( const QString& seikey, const Grid3D& grid,
 		      const WellProfile* tie, InversionResult& res,
 		      QString& report,
 		      const std::function<void(int,int)>& progress = {} );
+
+/*! 从工区三维时间域 CBVS 体读取趋势（如 AI 趋势体），重采样到网格并取
+    ln(AI) 作为先验趋势 / 低频模型（vpvs 置 1.73）。 */
+bool	buildTrendCubeModel( const QString& cubekey, const Grid3D& grid,
+			     LowFreqModel& model, QString& report );
+
+/*! 贝叶斯线性反演（复刻 LTrace Acoustic BLI）：
+      d = G m + e,  G = W·D,  D 为 0.5·Δ(ln AI) 反射系数算子；
+      m = ln(AI) − ln(趋势) ~ N(0, σ_m² K)，K 为高斯垂向相关核；
+      e ~ N(0, σ_d² I)，σ_d = noise_pct% × 地震标准差；
+      后验均值 m̂ = σ_m² K Gᵀ (σ_m² G K Gᵀ + σ_d² I)⁻¹ d；
+      AI = 趋势 · exp(m̂)（可选取低频来自趋势），同时给出残差 / 合成 / 相对 AI。 */
+bool	runBayesianInversion( const QString& seikey, const Grid3D& grid,
+		      const std::vector<float>& wavelet, int wavelet_shift,
+		      const LowFreqModel& trend, const BLIParams& prm,
+		      const WellProfile* tie, InversionResult& res,
+		      QString& report,
+		      const std::function<void(int,int)>& progress = {} );
+
+/*! 读取 OpendTect 文本 .wvlt 子波文件，必要时重采样到网格 dt；
+    shift 为子波首样点相对零时刻的样点数（供 WaveletOp 对齐使用）。 */
+bool	loadWaveletFile( const QString& fn, float grid_dt,
+			 std::vector<float>& wavelet, int& shift,
+			 QString& report );
 
 /*! ④ 写入当前工区（时间域 CBVS）。data 为 [ntr*nz]，道序 inline 外层、
     crossline 内层，每道 z 连续。返回新条目的 MultiID 字符串。 */

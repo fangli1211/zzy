@@ -31,6 +31,7 @@ ________________________________________________________________________
 #include <utility>
 #include <vector>
 
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QGraphicsPixmapItem;
@@ -56,6 +57,7 @@ private:
     void		buildUI();
     void		refreshLists();
     void		onSeismicChanged();
+    void		updateAlgVisibility();
     void		logMsg( const QString& );
     void		runTie();
     void		runLowFreq();
@@ -91,6 +93,22 @@ private:
     QLabel*		lflbl_		= nullptr;
     QLabel*		invlbl_		= nullptr;
     QLabel*		writelbl_	= nullptr;
+
+    // 反演算法选择与 BLI（LTrace Acoustic 复刻）参数
+    QComboBox*		algcombo_	= nullptr;
+    QComboBox*		trendcombo_	= nullptr;
+    QComboBox*		trendcubecombo_	= nullptr;
+    QComboBox*		wavcombo_	= nullptr;
+    QDoubleSpinBox*	aistdfld_	= nullptr;
+    QDoubleSpinBox*	corrdistfld_	= nullptr;
+    QDoubleSpinBox*	noisepctfld_	= nullptr;
+    QDoubleSpinBox*	cutofffld_	= nullptr;
+    QCheckBox*		filterchk_	= nullptr;
+    QCheckBox*		preservechk_	= nullptr;
+    QCheckBox*		outipchk_	= nullptr;
+    QCheckBox*		outreschk_	= nullptr;
+    QCheckBox*		outsynchk_	= nullptr;
+    QCheckBox*		outrelchk_	= nullptr;
 
     // right panel widgets
     QComboBox*		figcombo_	= nullptr;
