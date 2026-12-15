@@ -2839,36 +2839,107 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
     const double sigmaFloor = 1e-6*std::max( 1.0, rmsSeis );
     if ( sigmaD<sigmaFloor ) sigmaD = sigmaFloor;
 
-    //---- 目的层窗与有效掩膜（窗内有效，窗外输出 NaN 作为镶边） --------
-    int kt0 = 0, kt1 = nz-1;
-    if ( prm.target_top_ms>0.f )
-	kt0 = std::max( 0, std::min( nz-1,
-	    (int)std::llround( ( (double)prm.target_top_ms/1000.0 -
-				 (double)grid.t0 )/dt ) ) );
-    if ( prm.target_base_ms>0.f )
-	kt1 = std::max( 0, std::min( nz-1,
-	    (int)std::llround( ( (double)prm.target_base_ms/1000.0 -
-				 (double)grid.t0 )/dt ) ) );
-    if ( kt0>kt1 ) std::swap( kt0, kt1 );
+    //---- 分层框架与有效掩膜（目的层窗 + TopPad/BasePad 镶边层） --------
+    struct GsLayerSpan
+    {
+	int	kt0 = 0, kt1 = 0;	// 目的层样点范围
+	int	kp0 = 0, kp1 = 0;	// 含镶边层的模拟样点范围
+	float	cutoff = 0.f;		// 该层砂体 AI 阈值（观测统计后确定）
+    };
+    std::vector<GeoStatLayer> layers;
+    if ( prm.layers.empty() )
+    {
+	GeoStatLayer l;
+	l.top_ms = prm.target_top_ms;
+	l.base_ms = prm.target_base_ms;
+	l.pad_top_ms = prm.pad_top_ms;
+	l.pad_base_ms = prm.pad_base_ms;
+	l.sand_ai_cutoff = prm.sand_ai_cutoff;
+	layers.push_back( l );
+    }
+    else
+    {
+	for ( const GeoStatLayer& l : prm.layers )
+	    layers.push_back( l );
+	if ( layers.size()>8 )
+	    layers.resize( 8 );
+    }
+    auto msToK = [&]( double ms, int kdef )
+    {
+	if ( ms<=0.0 ) return kdef;
+	const int k = (int)std::llround( ( ms/1000.0 - (double)grid.t0 )/dt );
+	return std::max( 0, std::min( nz-1, k ) );
+    };
+    std::vector<GsLayerSpan> spans( layers.size() );
+    for ( size_t li=0; li<layers.size(); li++ )
+    {
+	const GeoStatLayer& l = layers[li];
+	GsLayerSpan& s = spans[li];
+	s.kt0 = msToK( (double)l.top_ms, 0 );
+	s.kt1 = msToK( (double)l.base_ms, nz-1 );
+	if ( s.kt0>s.kt1 ) std::swap( s.kt0, s.kt1 );
+	const int p0 = std::max( 0,
+	    (int)std::llround( (double)l.pad_top_ms/1000.0/dt ) );
+	const int p1 = std::max( 0,
+	    (int)std::llround( (double)l.pad_base_ms/1000.0/dt ) );
+	s.kp0 = std::max( 0, s.kt0 - p0 );
+	s.kp1 = std::min( nz-1, s.kt1 + p1 );
+	s.cutoff = l.sand_ai_cutoff;
+    }
     const bool hasMask = !trend.valid.empty() && trend.valid.size()==total;
-    std::vector<unsigned char> valid( total, 0 );
-    size_t nValid = 0;
-    for ( int il=0; il<ninl; il++ )
-	for ( int ic=0; ic<ncrl; ic++ )
-	{
-	    if ( !traceOk[(size_t)( il*ncrl + ic )] )
-		continue;
-	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
-	    for ( int k=kt0; k<=kt1; k++ )
+    auto sampleUsable = [&]( int il, int ic, int k ) -> bool
+    {
+	if ( !traceOk[(size_t)( il*ncrl + ic )] )
+	    return false;
+	const size_t idx = (size_t)( il*ncrl + ic )*(size_t)nz + (size_t)k;
+	if ( hasMask && !trend.valid[idx] )
+	    return false;
+	return std::isfinite( trend.ln_ai[idx] );
+    };
+    // layerTarget：属于目的层；layerSim：属于目的层或镶边层；-1=无层
+    std::vector<signed char> layerTarget( total, -1 );
+    std::vector<signed char> layerSim( total, -1 );
+    for ( size_t li=0; li<spans.size(); li++ )
+    {
+	const GsLayerSpan& s = spans[li];
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
 	    {
-		if ( hasMask && !trend.valid[base+k] )
+		if ( !traceOk[(size_t)( il*ncrl + ic )] )
 		    continue;
-		if ( !std::isfinite(trend.ln_ai[base+k]) )
-		    continue;
-		valid[base+k] = 1;
-		nValid++;
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		for ( int k=s.kp0; k<=s.kp1; k++ )
+		{
+		    if ( !sampleUsable( il, ic, k ) )
+			continue;
+		    if ( layerSim[base+k]<0 )
+			layerSim[base+k] = (signed char)li;
+		}
+		for ( int k=s.kt0; k<=s.kt1; k++ )
+		{
+		    if ( !sampleUsable( il, ic, k ) )
+			continue;
+		    if ( layerTarget[base+k]<0 )
+			layerTarget[base+k] = (signed char)li;
+		}
 	    }
+    }
+    std::vector<unsigned char> valid( total, 0 );
+    size_t nValid = 0, nPad = 0;
+    for ( size_t idx=0; idx<total; idx++ )
+    {
+	if ( layerTarget[idx]>=0 )
+	{
+	    nValid++;
+	    valid[idx] = 1;
 	}
+	else if ( layerSim[idx]>=0 )
+	{
+	    nPad++;
+	    if ( prm.output_pads )
+		valid[idx] = 1;
+	}
+    }
     if ( nValid<1 )
     {
 	report = QStringLiteral("GeoStat：目的层内没有有效网格样点");
@@ -2918,16 +2989,30 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	    }
 	}
 
-    //---- 井点观测：条件化 + PDF/相分类 ---------------------------------
+    //---- 井点观测：条件化 + PDF/相分类 + 云变换属性 --------------------
+    const QString propKey = prm.prop_name.trimmed().toLower();
+    const bool propIsVp = propKey==QStringLiteral("vp");
+    const bool propIsRho = propKey==QStringLiteral("rho") ||
+			   propKey==QStringLiteral("density") ||
+			   propKey==QStringLiteral("dens");
+    const bool propIsVs = propKey==QStringLiteral("vs");
+    const bool propIsVpvs = propKey==QStringLiteral("vpvs") ||
+			    propKey==QStringLiteral("vp/vs");
+    const bool wantProp = propIsVp || propIsRho || propIsVs || propIsVpvs;
     struct GsObs
     {
 	std::vector<int> il, ic, k;
 	std::vector<double> m;
+	std::vector<double> ai;
+	std::vector<double> prop;
+	std::vector<signed char> layer;
 	std::vector<GsWellCol> cols;
 	std::vector<double> pdfTarget;
 	std::vector<double> aiTarget;
 	QStringList namesUsed;
     } obs;
+    std::vector<std::vector<double>> layerM( spans.size() );
+    std::vector<std::vector<double>> layerAI( spans.size() );
     {
 	QStringList wnlist = prm.cond_wells;
 	if ( wnlist.isEmpty() )
@@ -2954,7 +3039,8 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		const double t = (double)grid.t0 + (double)k*dt;
 		if ( t < (double)wa.coverT0-1e-6 || t > (double)wa.coverT1+1e-6 )
 		    continue;
-		if ( hasMask && !trend.valid[base+k] )
+		const int li = (int)layerSim[base+k];
+		if ( li<0 )
 		    continue;
 		SampleVals sv;
 		sampleAt( wa, t, sv );
@@ -2966,16 +3052,33 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		const double mv = std::log( (double)sv.ai ) - lv;
 		if ( !std::isfinite(mv) || std::fabs(mv)>1.5 )
 		    continue;
-		// 条件化观测（全窗，作为镶边）
+		// 条件化观测（目的层 + 镶边层）
 		obs.il.push_back( il );
 		obs.ic.push_back( ic );
 		obs.k.push_back( k );
 		obs.m.push_back( mv );
-		// PDF / 砂体阈值取目的层内井点
-		if ( k>=kt0 && k<=kt1 )
+		obs.ai.push_back( (double)sv.ai );
+		obs.layer.push_back( (signed char)li );
+		float pv = std::numeric_limits<float>::quiet_NaN();
+		if ( wantProp )
+		{
+		    if ( propIsVp )		pv = sv.vp;
+		    else if ( propIsRho )	pv = sv.rho;
+		    else if ( propIsVs )	pv = sv.vs;
+		    else if ( propIsVpvs )	pv = sv.ratio;
+		}
+		obs.prop.push_back( (double)pv );
+		// PDF / 相统计与砂体阈值仅取目的层内井点
+		if ( layerTarget[base+k]>=0 )
 		{
 		    obs.pdfTarget.push_back( mv );
 		    obs.aiTarget.push_back( (double)sv.ai );
+		    const int lti = (int)layerTarget[base+k];
+		    if ( lti>=0 && lti<(int)layerM.size() )
+		    {
+			layerM[(size_t)lti].push_back( mv );
+			layerAI[(size_t)lti].push_back( (double)sv.ai );
+		    }
 		}
 	    }
 	    col.obsCount = (int)obs.k.size() - col.obsStart;
@@ -3012,42 +3115,255 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	    cursor += cnt;
 	}
     }
-    // PDF 统计
+    //---- 相控 PDF：每层统计（全体 + 砂/泥两相） -------------------------
+    struct GsPhasePdf
     {
-	const std::vector<double>& src = obs.pdfTarget.empty()
-				  ? obs.m : obs.pdfTarget;
-	const int n = (int)src.size();
-	res.pdf_n = n;
-	if ( n>0 )
+	int	n = 0;
+	double	mean = 0.0, sd = 1.0;
+	std::vector<double> sortedZ;	// 相内标准化分位样本
+    };
+    struct GsLayerPdf
+    {
+	float	cutoff = 0.f;
+	int	n = 0;
+	double	mean = 0.0, sd = 1.0;
+	std::vector<double> sortedZ;	// 层内标准化分位样本
+	GsPhasePdf phase[2];		// [0]=砂 (AI<cutoff)，[1]=泥
+    };
+    std::vector<GsLayerPdf> lpdf( spans.size() );
+    for ( size_t li=0; li<spans.size(); li++ )
+    {
+	GsLayerPdf& lp = lpdf[li];
+	const std::vector<double>& raw = layerM[li];
+	const std::vector<double>& aiRaw = layerAI[li];
+	const int n = (int)raw.size();
+	lp.n = n;
+	if ( n<1 )
+	    continue;
+	double sum = 0.0;
+	for ( double v : raw )
+	    sum += v;
+	lp.mean = sum/(double)n;
+	double var = 0.0;
+	for ( double v : raw )
+	    var += (v-lp.mean)*(v-lp.mean);
+	lp.sd = std::sqrt( var/(double)std::max(1,n) );
+	if ( !(lp.sd>1e-12) )
+	    lp.sd = 1e-9;
+	lp.sortedZ.resize( (size_t)n );
+	for ( int i=0; i<n; i++ )
+	    lp.sortedZ[(size_t)i] = ( raw[(size_t)i]-lp.mean )/lp.sd;
+	std::sort( lp.sortedZ.begin(), lp.sortedZ.end() );
+	float cutoff = 0.f;
+	if ( layers[li].sand_ai_cutoff>0.f )
+	    cutoff = layers[li].sand_ai_cutoff;
+	else if ( prm.sand_ai_cutoff>0.f )
+	    cutoff = prm.sand_ai_cutoff;
+	else if ( !aiRaw.empty() )
 	{
-	    double sum = 0.0;
-	    for ( double v : src ) sum += v;
-	    const double mean = sum/(double)n;
-	    double var = 0.0;
-	    for ( double v : src ) var += (v-mean)*(v-mean);
-	    res.pdf_mean = (float)mean;
-	    res.pdf_std = (float)std::sqrt( var/(double)std::max(1,n) );
+	    std::vector<double> tmp = aiRaw;
+	    std::sort( tmp.begin(), tmp.end() );
+	    cutoff = (float)tmp[tmp.size()/2];
+	}
+	else
+	    cutoff = (float)trendMean;
+	lp.cutoff = std::max( 1.f, cutoff );
+	spans[li].cutoff = lp.cutoff;
+	for ( int i=0; i<n; i++ )
+		lp.phase[ aiRaw[(size_t)i] < (double)lp.cutoff ? 0 : 1 ].n++;
+	// 层内标准化残差（单位方差）；相控映射在此标准化空间进行
+	std::vector<double> zraw( (size_t)n );
+	for ( int i=0; i<n; i++ )
+	    zraw[(size_t)i] = ( raw[(size_t)i]-lp.mean )/lp.sd;
+	for ( int ph=0; ph<2; ph++ )
+	{
+	    GsPhasePdf& pp = lp.phase[ph];
+	    if ( pp.n<1 )
+		continue;
+	    double s = 0.0;
+	    for ( int i=0; i<n; i++ )
+	    {
+		const int ph2 = aiRaw[(size_t)i] < (double)lp.cutoff ? 0 : 1;
+		if ( ph2==ph )
+		    s += zraw[(size_t)i];
+	    }
+	    pp.mean = s/(double)pp.n;
+	    double pv = 0.0;
+	    for ( int i=0; i<n; i++ )
+	    {
+		const int ph2 = aiRaw[(size_t)i] < (double)lp.cutoff ? 0 : 1;
+		if ( ph2!=ph )
+		    continue;
+		const double d = zraw[(size_t)i]-pp.mean;
+		pv += d*d;
+	    }
+	    pp.sd = std::sqrt( pv/(double)std::max(1,pp.n) );
+	    if ( !(pp.sd>1e-6) )
+		pp.sd = 1e-6;
+	    pp.sortedZ.resize( (size_t)pp.n );
+	    int q = 0;
+	    for ( int i=0; i<n; i++ )
+	    {
+		const int ph2 = aiRaw[(size_t)i] < (double)lp.cutoff ? 0 : 1;
+		if ( ph2==ph )
+		    pp.sortedZ[(size_t)q++] =
+			( zraw[(size_t)i]-pp.mean )/pp.sd;
+	    }
+	    std::sort( pp.sortedZ.begin(), pp.sortedZ.end() );
 	}
     }
-    if ( prm.sand_ai_cutoff>0.f )
-	res.sand_cutoff = prm.sand_ai_cutoff;
-    else if ( !obs.aiTarget.empty() )
     {
-	std::vector<double> tmp = obs.aiTarget;
-	std::sort( tmp.begin(), tmp.end() );
-	res.sand_cutoff = (float)tmp[tmp.size()/2];
-    }
-    else
-	res.sand_cutoff = (float)trendMean;
-    {
-	double nlow = 0.0;
-	for ( double v : obs.aiTarget )
-	    if ( v < (double)res.sand_cutoff ) nlow += 1.0;
-	res.sand_cutoff = std::max( 1.f, res.sand_cutoff );
-	res.sand_prob_mean = 0.f;	// 之后用实现统计覆盖
+	// 兼容旧口径（第一层 / 汇总）
+	const GsLayerPdf& lp0 = lpdf[0];
+	int totSand = 0, totMud = 0;
+	for ( const GsLayerPdf& lp : lpdf )
+	{
+	    totSand += lp.phase[0].n;
+	    totMud += lp.phase[1].n;
+	}
+	res.n_layers = (int)spans.size();
+	res.pdf_n = lp0.n;
+	res.pdf_mean = (float)lp0.mean;
+	res.pdf_std = (float)lp0.sd;
+	res.sand_cutoff = lp0.cutoff;
+	res.sand_n = totSand;
+	res.mud_n = totMud;
+	res.pad_n = (int)nPad;
+	res.pdf_iters = prm.use_pdf_transform
+		      ? std::max( 1, std::min( 5, prm.pdf_iters ) ) : 1;
 	res.wells_used = obs.namesUsed.size();
 	res.well_obs = nObsUse;
-	Q_UNUSED( nlow );
+	res.sand_prob_mean = 0.f;	// 之后用实现统计覆盖
+    }
+
+    //---- 云变换：井点 AI → 属性 分箱条件分布 ---------------------------
+    struct GsCloudBin
+    {
+	double	mean = 0.0, sd = 1.0;
+	int	n = 0;
+    };
+    std::vector<GsCloudBin> cloud;
+    double cloudAI0 = 0.0, cloudAI1 = 1.0;
+    double propAllMean = 0.0, propAllSd = 1.0, propCorr = 0.0;
+    int propN = 0;
+    bool propOk = wantProp;
+    if ( propOk )
+    {
+	std::vector<double> xa, yp;
+	for ( size_t i=0; i<obs.ai.size(); i++ )
+	{
+	    if ( !std::isfinite( obs.prop[i] ) || obs.prop[i]<=0.0 )
+		continue;
+	    if ( obs.ai[i]<=0.0 )
+		continue;
+	    xa.push_back( obs.ai[i] );
+	    yp.push_back( obs.prop[i] );
+	}
+	propN = (int)xa.size();
+	if ( propN<16 )
+	    propOk = false;
+	else
+	{
+	    propAllMean = 0.0;
+	    for ( double v : yp )
+		propAllMean += v;
+	    propAllMean /= (double)propN;
+	    double sv2 = 0.0;
+	    for ( double v : yp )
+		sv2 += (v-propAllMean)*(v-propAllMean);
+	    propAllSd = std::sqrt( sv2/(double)propN );
+	    if ( !(propAllSd>1e-12) )
+		propAllSd = 1.0;
+	    double mx = 0.0, my = 0.0;
+	    for ( int i=0; i<propN; i++ )
+	    {
+		mx += xa[(size_t)i];
+		my += yp[(size_t)i];
+	    }
+	    mx /= (double)propN;
+	    my /= (double)propN;
+	    double sxx = 0.0, syy = 0.0, sxy = 0.0;
+	    for ( int i=0; i<propN; i++ )
+	    {
+		const double dx = xa[(size_t)i]-mx;
+		const double dy = yp[(size_t)i]-my;
+		sxx += dx*dx;
+		syy += dy*dy;
+		sxy += dx*dy;
+	    }
+	    if ( sxx>0.0 && syy>0.0 )
+		propCorr = sxy/std::sqrt( sxx*syy );
+	    cloudAI0 = xa[0];
+	    cloudAI1 = xa[0];
+	    for ( double v : xa )
+	    {
+		cloudAI0 = std::min( cloudAI0, v );
+		cloudAI1 = std::max( cloudAI1, v );
+	    }
+	    if ( cloudAI1<=cloudAI0 )
+		cloudAI1 = cloudAI0 + 1.0;
+	    const int nb = std::max( 4, std::min( 64, prm.prop_bins ) );
+	    cloud.assign( (size_t)nb, GsCloudBin() );
+	    std::vector<int> bcnt( (size_t)nb, 0 );
+	    std::vector<double> bsum( (size_t)nb, 0.0 );
+	    auto binOf = [&]( double aiv )
+	    {
+		int b = (int)std::floor( ( aiv-cloudAI0 )/
+					 ( cloudAI1-cloudAI0 )*(double)nb );
+		return std::max( 0, std::min( nb-1, b ) );
+	    };
+	    for ( int i=0; i<propN; i++ )
+	    {
+		const int b = binOf( xa[(size_t)i] );
+		bcnt[(size_t)b]++;
+		bsum[(size_t)b] += yp[(size_t)i];
+	    }
+	    for ( int b=0; b<nb; b++ )
+	    {
+		cloud[(size_t)b].n = bcnt[(size_t)b];
+		if ( bcnt[(size_t)b]>0 )
+		    cloud[(size_t)b].mean = bsum[(size_t)b]/(double)bcnt[(size_t)b];
+	    }
+	    for ( int b=0; b<nb; b++ )
+	    {
+		if ( bcnt[(size_t)b]<1 )
+		    continue;
+		double vv = 0.0;
+		for ( int i=0; i<propN; i++ )
+		{
+		    if ( binOf( xa[(size_t)i] )!=b )
+			continue;
+		    const double d = yp[(size_t)i]-cloud[(size_t)b].mean;
+		    vv += d*d;
+		}
+		cloud[(size_t)b].sd = std::sqrt( vv/(double)bcnt[(size_t)b] );
+		if ( !(cloud[(size_t)b].sd>1e-12) )
+		    cloud[(size_t)b].sd = propAllSd*0.5;
+	    }
+	    // 空箱用最近非空箱填充，开头无前驱用全局均值
+	    int lastGood = -1;
+	    for ( int b=0; b<nb; b++ )
+	    {
+		if ( bcnt[(size_t)b]>0 )
+		{
+		    lastGood = b;
+		    continue;
+		}
+		if ( lastGood>=0 )
+		    cloud[(size_t)b] = cloud[(size_t)lastGood];
+		else
+		{
+		    cloud[(size_t)b].mean = propAllMean;
+		    cloud[(size_t)b].sd = propAllSd;
+		}
+	    }
+	    res.prop_name = propIsVp ? QStringLiteral("Vp") :
+			    propIsRho ? QStringLiteral("Density") :
+			    propIsVs ? QStringLiteral("Vs") : QStringLiteral("VpVs");
+	    res.prop_bins = (int)cloud.size();
+	    res.prop_n = propN;
+	    res.prop_corr = (float)propCorr;
+	}
     }
 
     //---- 井点克里金条件化矩阵 ------------------------------------------
@@ -3109,22 +3425,14 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
     std::vector<float> tmpWav( (size_t)nz );
     std::vector<double> workW( (size_t)nObsUse, 0.0 );
     std::vector<double> workB( (size_t)targetStride, 0.0 );
-    std::vector<double> pdfSortedZ;
-    if ( res.pdf_n>=16 )
+    std::vector<float> auxField;
+    std::vector<double> propSum, propSumSq;
+    std::vector<unsigned char> propCnt;
+    if ( propOk )
     {
-	std::vector<double> raw = obs.pdfTarget.empty()
-				  ? obs.m : obs.pdfTarget;
-	std::sort( raw.begin(), raw.end() );
-	double sm = 0.0;
-	for ( double v : raw ) sm += v;
-	const double mean = sm/(double)raw.size();
-	double vr = 0.0;
-	for ( double v : raw ) vr += (v-mean)*(v-mean);
-	const double sd = std::sqrt( vr/(double)raw.size() );
-	const double invsd = 1.0/std::max( 1e-9, sd );
-	pdfSortedZ.resize( raw.size() );
-	for ( size_t i=0; i<raw.size(); i++ )
-	    pdfSortedZ[i] = ( raw[i]-mean )*invsd;
+	propSum.assign( total, 0.0 );
+	propSumSq.assign( total, 0.0 );
+	propCnt.assign( total, 0 );
     }
 
     for ( int r=0; r<nreal; r++ )
@@ -3134,6 +3442,12 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	gsGenerateField( field, ninl, ncrl, nz, dt, prm.vario, rng );
 	for ( size_t i=0; i<total; i++ )
 	    field[i] = (float)( sigmaM*(double)field[i] );
+	if ( propOk )
+	{
+	    GsRng rng2( (unsigned long long)prm.seed*1000003ull +
+			(unsigned long long)r*7919ull + 7777ull );
+	    gsGenerateField( auxField, ninl, ncrl, nz, dt, prm.vario, rng2 );
+	}
 
 	// 逐道贝叶斯线性地震条件化：m ← B·m + A·d
 	for ( int il=0; il<ninl; il++ )
@@ -3207,46 +3521,83 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	    }
 	}
 
-	// 可选：按井点 PDF 做分位数映射（秩保持；标准化形状 × σ_m 保持尺度）
-	if ( prm.use_pdf_transform && pdfSortedZ.size()>=16 )
+	// 相控 PDF 分位数映射 + 地震再条件化交替（Gibbs 式交替 pdf_iters 次）
+	const int pdfIter = prm.use_pdf_transform ? res.pdf_iters : 1;
+	const double invSqrt2 = 0.70710678118654752;
+	for ( int iter=0; iter<pdfIter; iter++ )
 	{
-	    const int np = (int)pdfSortedZ.size();
-	    const double invSqrt2 = 0.70710678118654752;
-	    for ( size_t idx=0; idx<total; idx++ )
+	    if ( prm.use_pdf_transform )
 	    {
-		if ( !valid[idx] ) continue;
-		const double z = clampD( (double)field[idx]/std::max(1e-9,sigmaM),
-					 -4.0, 4.0 );
-		double p = 0.5*std::erfc( -z*invSqrt2 );
-		p = clampD( p, 0.5/(double)np, 1.0-0.5/(double)np );
-		const double pos = p*(double)(np-1);
-		const int i0 = std::min( np-2, (int)std::floor(pos) );
-		const double fr = pos-(double)i0;
-		const double qv = pdfSortedZ[(size_t)i0]*(1.0-fr) +
-				  pdfSortedZ[(size_t)std::min(np-1,i0+1)]*fr;
-		field[idx] = (float)( sigmaM*qv );
-	    }
-	}
-
-	// 井点条件化/PDF 后再次进行逐道地震条件化：在地震拟合与井点约束之间折中
-	for ( int il=0; il<ninl; il++ )
-	    for ( int ic=0; ic<ncrl; ic++ )
-	    {
-		if ( !traceOk[(size_t)( il*ncrl + ic )] )
-		    continue;
-		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
-		for ( int i=0; i<nz; i++ )
+		for ( size_t idx=0; idx<total; idx++ )
 		{
-		    double acc = (double)cTrace[base+i];
-		    const double* Bi = &B[(size_t)i*nz];
-		    for ( int j=0; j<nz; j++ )
-			acc += Bi[j]*(double)field[base+j];
-		    workB[(size_t)i] = acc;
+		    const int li = (int)layerSim[idx];
+		    if ( li<0 )
+			continue;
+		    const GsLayerPdf& lp = lpdf[(size_t)li];
+		    if ( lp.n<16 )
+			continue;
+		    const double mcur = (double)field[idx];
+		    const double zi = clampD( mcur/std::max(1e-9,sigmaM),
+					      -4.0, 4.0 );
+		    const double trendAI = std::exp( clampD(
+			(double)baseLn[idx], -30.0, 40.0 ) );
+		    const bool isSand = trendAI*std::exp( clampD( mcur, -0.8, 0.8 ) )
+					< (double)lp.cutoff;
+		    const int ph = isSand ? 0 : 1;
+		    double qv = zi;
+		    const GsPhasePdf& pp = lp.phase[ph];
+		    if ( prm.multi_phase_pdf && pp.n>=16 )
+		    {
+			const double zl = ( zi-pp.mean )/
+					  std::max( 1e-9, pp.sd );
+			double p = 0.5*std::erfc( -zl*invSqrt2 );
+			p = clampD( p, 0.5/(double)pp.n,
+				    1.0-0.5/(double)pp.n );
+			const double pos = p*(double)(pp.n-1);
+			const int i0 = std::min( pp.n-2,
+						 (int)std::floor(pos) );
+			const double fr = pos-(double)i0;
+			const double qz =
+			    pp.sortedZ[(size_t)i0]*(1.0-fr) +
+			    pp.sortedZ[(size_t)std::min(pp.n-1,i0+1)]*fr;
+			qv = pp.mean + pp.sd*qz;
+		    }
+		    else
+		    {
+			const int np = lp.n;
+			double p = 0.5*std::erfc( -zi*invSqrt2 );
+			p = clampD( p, 0.5/(double)np,
+				    1.0-0.5/(double)np );
+			const double pos = p*(double)(np-1);
+			const int i0 = std::min( np-2,
+						 (int)std::floor(pos) );
+			const double fr = pos-(double)i0;
+			qv = lp.sortedZ[(size_t)i0]*(1.0-fr) +
+			     lp.sortedZ[(size_t)std::min(np-1,i0+1)]*fr;
+		    }
+		    field[idx] = (float)( sigmaM*clampD( qv, -4.0, 4.0 ) );
 		}
-		for ( int i=0; i<nz; i++ )
-		    field[base+i] = (float)std::max( -1.0, std::min( 1.0,
-						workB[(size_t)i] ) );
 	    }
+	    // 逐道地震再条件化：在 PDF/井点约束与地震拟合之间折中
+	    for ( int il=0; il<ninl; il++ )
+		for ( int ic=0; ic<ncrl; ic++ )
+		{
+		    if ( !traceOk[(size_t)( il*ncrl + ic )] )
+			continue;
+		    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		    for ( int i=0; i<nz; i++ )
+		    {
+			double acc = (double)cTrace[base+i];
+			const double* Bi = &B[(size_t)i*nz];
+			for ( int j=0; j<nz; j++ )
+			    acc += Bi[j]*(double)field[base+j];
+			workB[(size_t)i] = acc;
+		    }
+		    for ( int i=0; i<nz; i++ )
+			field[base+i] = (float)std::max( -1.0, std::min( 1.0,
+							workB[(size_t)i] ) );
+		}
+	}
 
 	// 生成 AI 与逐道统计
 	aiReal[(size_t)r].assign( total, nanf );
@@ -3276,6 +3627,11 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		for ( int k=0; k<nz; k++ )
 		{
 		    if ( !valid[base+k] ) continue;
+		    const size_t sidx = base+k;
+		    const int li2 = (int)layerSim[sidx];
+		    const double cutv = li2>=0
+			? (double)lpdf[(size_t)li2].cutoff
+			: (double)res.sand_cutoff;
 		    const double mfin = clampD( (double)field[base+k], -0.8, 0.8 );
 		    const double treAI = std::exp( clampD(
 			(double)baseLn[base+k], -30.0, 40.0 ) );
@@ -3290,7 +3646,24 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 					  (double)prm.ai_max_limit : 1e30;
 			aiv = clampD( aiv, lo, hi );
 		    }
-		    aiReal[(size_t)r][base+k] = (float)aiv;
+		    aiReal[(size_t)r][sidx] = (float)aiv;
+		    // 云变换协模拟：由 AI 实现 + 辅助随机场抽属性
+		    if ( propOk )
+		    {
+			const int nb = (int)cloud.size();
+			int b = (int)std::floor( ( aiv-cloudAI0 )/
+					( cloudAI1-cloudAI0 )*(double)nb );
+			b = std::max( 0, std::min( nb-1, b ) );
+			const GsCloudBin& cb = cloud[(size_t)b];
+			const double z2 = clampD( (double)auxField[sidx],
+						  -4.0, 4.0 );
+			double pv = cb.mean + cb.sd*z2;
+			if ( !std::isfinite(pv) || pv<=0.0 )
+			    pv = std::max( 1e-6, cb.mean );
+			propSum[sidx] += pv;
+			propSumSq[sidx] += pv*pv;
+			propCnt[sidx]++;
+		    }
 		    const float sv = tmpSyn[(size_t)k];
 		    const float rv = tmpRes[(size_t)k];
 		    const float dv = d[base+k];
@@ -3298,7 +3671,7 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		    sumSyn2 += (double)sv*(double)sv;
 		    sumRes2 += (double)rv*(double)rv;
 		    nStat++;
-		    if ( aiv < (double)res.sand_cutoff ) sandCnt++;
+		    if ( aiv < cutv ) sandCnt++;
 		    sandTot++;
 		    td += (double)dv;
 		    ts += (double)sv;
@@ -3391,8 +3764,13 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	};
 	const double p10 = pct( 0.10 ), p50 = pct( 0.50 ), p90 = pct( 0.90 );
 	int sc = 0;
-	for ( int i=0; i<n; i++ )
-	    if ( (double)vals[(size_t)i] < (double)res.sand_cutoff ) sc++;
+	{
+	    double cutv = (double)res.sand_cutoff;
+	    if ( layerSim[idx]>=0 )
+		cutv = (double)lpdf[(size_t)layerSim[idx]].cutoff;
+	    for ( int i=0; i<n; i++ )
+		if ( (double)vals[(size_t)i] < cutv ) sc++;
+	}
 	const double sp = (double)sc/(double)n;
 	res.mean_ai[idx] = (float)mean;
 	res.std_ai[idx] = (float)sd;
@@ -3405,6 +3783,36 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	statN++;
     }
     res.sand_prob_mean = statN>0 ? (float)( spSum/(double)statN ) : 0.f;
+
+    //---- 协模拟属性统计体（均值/标准差） -------------------------------
+    if ( propOk && !propCnt.empty() )
+    {
+	res.prop_mean.assign( total, nanf );
+	res.prop_std.assign( total, nanf );
+	double pmSum = 0.0, psSum = 0.0;
+	size_t pmN = 0;
+	for ( size_t idx=0; idx<total; idx++ )
+	{
+	    const int c = (int)propCnt[idx];
+	    if ( c<1 )
+		continue;
+	    const double mean = propSum[idx]/(double)c;
+	    double var = propSumSq[idx]/(double)c - mean*mean;
+	    if ( var<0.0 )
+		var = 0.0;
+	    const double sd = std::sqrt( var );
+	    res.prop_mean[idx] = (float)mean;
+	    res.prop_std[idx] = (float)sd;
+	    pmSum += mean;
+	    psSum += sd;
+	    pmN++;
+	}
+	if ( pmN>0 )
+	{
+	    res.prop_mean_all = (float)( pmSum/(double)pmN );
+	    res.prop_std_all = (float)( psSum/(double)pmN );
+	}
+    }
 
     //---- Best 实现及其合成/残差 ---------------------------------------
     res.best_ai = aiReal[(size_t)rankBest];
@@ -3564,11 +3972,28 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
     }
 
     //---- 报告 ----------------------------------------------------------
+    QString layerLine;
+    for ( size_t li=0; li<spans.size(); li++ )
+    {
+	const GsLayerSpan& s = spans[li];
+	const GsLayerPdf& lp = lpdf[li];
+	layerLine += QStringLiteral(
+	    "    层%1：目的层 %2~%3 ms，镶边 -%4/+%5 ms，砂体阈值 %6e6，"
+	    "井点 %7（砂 %8 / 泥 %9）\n")
+	    .arg( li+1 )
+	    .arg( (double)grid.t0*1000.0 + s.kt0*dt*1000.0, 0, 'f', 1 )
+	    .arg( (double)grid.t0*1000.0 + s.kt1*dt*1000.0, 0, 'f', 1 )
+	    .arg( (double)( s.kt0-s.kp0 )*dt*1000.0, 0, 'f', 1 )
+	    .arg( (double)( s.kp1-s.kt1 )*dt*1000.0, 0, 'f', 1 )
+	    .arg( (double)lp.cutoff/1e6, 0, 'f', 3 )
+	    .arg( lp.n ).arg( lp.phase[0].n ).arg( lp.phase[1].n );
+    }
     QString rpt;
-    rpt += QStringLiteral("地质统计学反演结果（StatMod MC 风格 · 线性高斯多实现）\n");
+    rpt += QStringLiteral("地质统计学反演结果（StatMod MC 风格 · 线性高斯多实现 v2）\n");
     rpt += QStringLiteral("  算法：3D 可分离 Gaussian+Exponential+Nugget 变差函数先验；"
 			  "逐道贝叶斯线性地震条件化（与 BLI 同 G/K/A 算子）；"
-			  "井点简单克里金条件化；多实现统计与 Ranking\n");
+			  "井点简单克里金条件化；相控 PDF 与再条件化交替；"
+			  "多实现统计与 Ranking\n");
     rpt += QStringLiteral("  变差函数：垂向变程 %1 ms（%2 样点），Inline 变程 %3 道，"
 			  "Xline 变程 %4 道，指数占比 %5，块金占比 %6\n")
 		.arg( (double)prm.vario.range_v_ms, 0, 'f', 1 )
@@ -3587,24 +4012,42 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		.arg( (double)prm.noise_pct, 0, 'f', 2 )
 		.arg( seisStd, 0, 'f', 1 )
 		.arg( sigmaD, 0, 'f', 1 );
-    rpt += QStringLiteral("  PDF/相：井点样本 %1（目标层），ln(AI/趋势) 均值 %2，"
-			  "标准差 %3；砂体 AI 阈值 %4e6，井点低阻比例（PDF 样本）"
-			  "由实现统计反映\n")
+    rpt += QStringLiteral("  PDF/相：井点样本 %1（目的层第一层），ln(AI/趋势) 均值 %2，"
+			  "标准差 %3；相控 PDF（砂/泥）：%4（砂 %5 / 泥 %6）\n")
 		.arg( res.pdf_n )
 		.arg( (double)res.pdf_mean, 0, 'f', 4 )
 		.arg( (double)res.pdf_std, 0, 'f', 4 )
-		.arg( (double)res.sand_cutoff/1e6, 0, 'f', 3 );
-    rpt += QStringLiteral("  PDF 分位数映射：%1；硬约束 AI：[%2, %3]e6；"
-			  "目的层时间窗 %4~%5 ms（目的层样点 %6 / 网格 %7）\n")
+		.arg( prm.multi_phase_pdf ? QStringLiteral("开")
+					  : QStringLiteral("关") )
+		.arg( res.sand_n ).arg( res.mud_n );
+    rpt += QStringLiteral("  分层：%1 层；目的层样点 %2，镶边层样点 %3，网格 %4"
+			  "（镶边层输出：%5）\n")
+		.arg( res.n_layers ).arg( (qlonglong)nValid )
+		.arg( (qlonglong)nPad ).arg( (qulonglong)total )
+		.arg( prm.output_pads ? QStringLiteral("是") : QStringLiteral("否") );
+    rpt += layerLine;
+    rpt += QStringLiteral("  PDF 分位数映射：%1（交替 %2 次）；硬约束 AI：[%3, %4]e6\n")
 		.arg( prm.use_pdf_transform ? QStringLiteral("开")
 					    : QStringLiteral("关") )
+		.arg( res.pdf_iters )
 		.arg( prm.ai_min_limit>0.f ?
 		      (double)prm.ai_min_limit/1e6 : -1.0, 0, 'f', 2 )
 		.arg( prm.ai_max_limit>0.f ?
-		      (double)prm.ai_max_limit/1e6 : -1.0, 0, 'f', 2 )
-		.arg( (double)grid.t0*1000.0 + kt0*dt*1000.0, 0, 'f', 1 )
-		.arg( (double)grid.t0*1000.0 + kt1*dt*1000.0, 0, 'f', 1 )
-		.arg( (qlonglong)nValid ).arg( (qulonglong)total );
+		      (double)prm.ai_max_limit/1e6 : -1.0, 0, 'f', 2 );
+    if ( propOk )
+	rpt += QStringLiteral("  云变换协模拟：属性 %1（井点 %2，AI→属性相关 %3，"
+			      "分箱 %4，井点均值 %5，标准差 %6；"
+			      "协模拟均值 %7，标准差 %8）\n")
+		.arg( res.prop_name ).arg( res.prop_n )
+		.arg( (double)res.prop_corr, 0, 'f', 3 )
+		.arg( res.prop_bins )
+		.arg( propAllMean, 0, 'g', 6 )
+		.arg( propAllSd, 0, 'g', 6 )
+		.arg( (double)res.prop_mean_all, 0, 'g', 6 )
+		.arg( (double)res.prop_std_all, 0, 'g', 6 );
+    else if ( wantProp )
+	rpt += QStringLiteral("  云变换协模拟：井点属性样本不足（%1），未输出\n")
+		.arg( propN );
     rpt += QStringLiteral("  实现数：%1（请求 %2，上限 32）；随机种子 %3；"
 			  "井点条件化：%4（%5 井，观测 %6，正则 %7）\n")
 		.arg( nreal ).arg( prm.n_realizations )

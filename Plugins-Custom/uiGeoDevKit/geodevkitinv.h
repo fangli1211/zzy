@@ -173,15 +173,18 @@ bool	loadWaveletFile( const QString& fn, float grid_dt,
 
 /*================ 地质统计学反演（StatMod MC 风格） ====================
 
-  线性高斯近似的最小可用实现：
+  线性高斯近似的最小可用实现（v2）：
     - PDF：从井点 ln(AI) 残差（相对趋势）拟合分布直方图/统计量，
-      按阻抗阈值划分砂/泥两相；可选分位数映射把实现的边际分布对齐井点 PDF；
+      按阻抗阈值划分砂/泥两相并做相控分位数映射（可多分层独立统计）；
     - 变差函数：空间可分离的 Gaussian + Exponential + Nugget 组合，
       支持垂向变程(ms)、Inline/Xline 横向变程(道)、各向异性与块金；
-    - 分层/镶边：目的层时间窗可选，窗外网格作为 TopPad/BasePad 参与模拟，
-      概率体仅输出目的层有效样点；
+    - 分层/镶边：支持分层（各层顶底 + TopPad/BasePad 镶边层，层内独立阈值），
+      镶边层参与模拟与井点条件化，概率体默认只输出目的层样点；
     - 多实现：3D 谱模拟生成先验实现 → 逐道贝叶斯线性地震条件化
-      （与 BLI 同一 G/K/A 算子）→ 井点克里金条件化；
+      （与 BLI 同一 G/K/A 算子）→ 井点克里金条件化 → 相控 PDF 映射与
+      地震再条件化交替（pdf_iters 次，Gibbs 式交替，不是非线性 MCMC）；
+    - 云变换协模拟：井点 AI→属性（Vp/密度/Vs/VpVs）分箱条件分布 +
+      辅助空间随机场，输出属性均值/标准差体；
     - 统计体：平均 AI、AI 标准差、P10/P50/P90、砂体概率、最佳实现；
     - Ranking：按合成-地震逐道相关对实现排序并给出选取结果。
   说明：这是确定性 BLI 的随机化推广，不是完整非线性 MCMC/相控模拟；
@@ -193,6 +196,15 @@ struct GeoStatVariogram
     float	range_crl_tr = 8.f;	// Xline 方向横向变程（网格道数）
     float	exp_frac = 0.f;		// 0=Gaussian，1=Exponential（组合占比）
     float	nugget_frac = 0.05f;	// 块金占比 (0..1)
+};
+
+struct GeoStatLayer
+{
+    float	top_ms = 0.f;		// 目的层顶（ms）；0=网格起点
+    float	base_ms = 0.f;		// 目的层底（ms）；0=网格终点
+    float	pad_top_ms = 0.f;	// 上镶边厚度（ms，向上扩）
+    float	pad_base_ms = 0.f;	// 下镶边厚度（ms，向下扩）
+    float	sand_ai_cutoff = 0.f;	// 该层砂体 AI 阈值；<=0 用全局/自动
 };
 
 struct GeoStatParams
@@ -208,6 +220,14 @@ struct GeoStatParams
     float	sand_ai_cutoff = 0.f;	// 砂体 AI 阈值；<=0 自动取井点 AI 中位数
     float	target_top_ms = 0.f;	// 目的层顶（0=网格起点）
     float	target_base_ms = 0.f;	// 目的层底（0=网格终点）
+    float	pad_top_ms = 0.f;	// 单层上镶边（ms，向上扩，参与模拟与条件化）
+    float	pad_base_ms = 0.f;	// 单层下镶边（ms，向下扩）
+    bool	output_pads = false;	// 镶边层是否也输出（默认只输出目的层）
+    std::vector<GeoStatLayer> layers; // 非空时多分层，覆盖单层 top/base/pad
+    bool	multi_phase_pdf = true;	// 相控（砂/泥两相）分位数映射
+    int		pdf_iters = 1;		// PDF 映射与地震再条件化交替次数（1..5）
+    QString	prop_name;		// 云变换协模拟属性：空=关；Vp/Density/Vs/VpVs
+    int		prop_bins = 16;		// 云变换 AI 分箱数
     float	ai_min_limit = 0.f;	// 硬约束 AI 下限（<=0 关闭）
     float	ai_max_limit = 0.f;	// 硬约束 AI 上限（<=0 关闭）
     bool	use_pdf_transform = false; // 分位数映射到井点 PDF
@@ -226,11 +246,21 @@ struct GeoStatResult
     float	sand_prob_mean = 0.f;
     float	pdf_mean = 0.f, pdf_std = 0.f;
     int		pdf_n = 0;
+    int		n_layers = 1;
+    int		pad_n = 0;		// 镶边层有效样点数（输出窗外）
+    int		sand_n = 0, mud_n = 0;	// 相控 PDF 井点样本数（砂/泥）
+    int		pdf_iters = 1;
     int		wells_used = 0, well_obs = 0;
     double	well_corr = 0.0, well_rmse = 0.0;
     int		well_n = 0;
     double	syn_pct = 0.0, resid_pct = 0.0, trace_corr = 0.0;
     double	elapsed_s = 0.0;
+    // 云变换协模拟属性（prop_name 非空且井点有该曲线时有效）
+    QString	prop_name;
+    int		prop_bins = 0, prop_n = 0;
+    float	prop_corr = 0.f;
+    float	prop_mean_all = 0.f, prop_std_all = 0.f;
+    std::vector<float>	prop_mean, prop_std;
     std::vector<int>	ranking;		// best -> worst realization index
     std::vector<float>	rank_scores;		// trace corr per realization
     std::vector<float>	rank_resid_pct;		// residual % per realization

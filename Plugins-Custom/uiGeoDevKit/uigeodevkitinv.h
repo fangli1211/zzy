@@ -125,6 +125,13 @@ private:
     QDoubleSpinBox*	gs_aimax_	= nullptr;
     QCheckBox*		gs_pdfchk_	= nullptr;
     QCheckBox*		gs_condchk_	= nullptr;
+    QCheckBox*		gs_phasechk_	= nullptr;
+    QCheckBox*		gs_outpadchk_	= nullptr;
+    QDoubleSpinBox*	gs_padtop_	= nullptr;
+    QDoubleSpinBox*	gs_padbase_	= nullptr;
+    QSpinBox*		gs_pdfiters_	= nullptr;
+    QComboBox*		gs_prop_	= nullptr;
+    std::vector<GeoDevInv::GeoStatLayer>	gs_layersOverride_;
 
     // right panel widgets
     QComboBox*		figcombo_	= nullptr;

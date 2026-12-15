@@ -429,7 +429,7 @@ void uiGeoDevKitInvDlg::buildUI()
 
     // ③C 地质统计学反演参数（StatMod MC 风格）
     QGroupBox* gg = new QGroupBox( QStringLiteral(
-	"③C 地质统计学反演（StatMod 风格：PDF/变差函数/多实现/概率体）" ) );
+	"③C 地质统计学反演（StatMod 风格：PDF/变差函数/分层镶边/多实现/协模拟）" ) );
     QFormLayout* fg = new QFormLayout( gg );
     gs_vrange_ = new QDoubleSpinBox;
     gs_vrange_->setRange( 1.0, 2000.0 );
@@ -503,9 +503,43 @@ void uiGeoDevKitInvDlg::buildUI()
     gs_aimax_->setToolTip( QStringLiteral("硬约束 AI 上限；0=关闭") );
     gs_pdfchk_ = new QCheckBox( QStringLiteral(
 	"PDF 分位数映射（把实现边际分布对齐井点 PDF）") );
+    gs_phasechk_ = new QCheckBox( QStringLiteral(
+	"相控 PDF（砂/泥两相分别映射）") );
+    gs_phasechk_->setChecked( true );
+    gs_pdfiters_ = new QSpinBox;
+    gs_pdfiters_->setRange( 1, 5 );
+    gs_pdfiters_->setValue( 1 );
+    gs_pdfiters_->setToolTip( QStringLiteral(
+	"PDF 映射与地震再条件化交替次数（Gibbs 式交替）") );
     gs_condchk_ = new QCheckBox( QStringLiteral(
 	"井点克里金条件化（多井约束）") );
     gs_condchk_->setChecked( true );
+    gs_padtop_ = new QDoubleSpinBox;
+    gs_padtop_->setRange( 0.0, 2000.0 );
+    gs_padtop_->setDecimals( 1 );
+    gs_padtop_->setSingleStep( 10.0 );
+    gs_padtop_->setValue( 0.0 );
+    gs_padtop_->setSuffix( QStringLiteral(" ms") );
+    gs_padtop_->setToolTip( QStringLiteral(
+	"上镶边层厚度：目的层顶向上扩展参与模拟/条件化（窗外不输出）") );
+    gs_padbase_ = new QDoubleSpinBox;
+    gs_padbase_->setRange( 0.0, 2000.0 );
+    gs_padbase_->setDecimals( 1 );
+    gs_padbase_->setSingleStep( 10.0 );
+    gs_padbase_->setValue( 0.0 );
+    gs_padbase_->setSuffix( QStringLiteral(" ms") );
+    gs_padbase_->setToolTip( QStringLiteral(
+	"下镶边层厚度：目的层底向下扩展参与模拟/条件化（窗外不输出）") );
+    gs_outpadchk_ = new QCheckBox( QStringLiteral(
+	"镶边层也输出（默认仅输出目的层）") );
+    gs_prop_ = new QComboBox;
+    gs_prop_->addItem( QStringLiteral("关闭"), QString() );
+    gs_prop_->addItem( QStringLiteral("Vp"), QStringLiteral("Vp") );
+    gs_prop_->addItem( QStringLiteral("密度 Density"), QStringLiteral("Density") );
+    gs_prop_->addItem( QStringLiteral("Vs"), QStringLiteral("Vs") );
+    gs_prop_->addItem( QStringLiteral("Vp/Vs"), QStringLiteral("VpVs") );
+    gs_prop_->setToolTip( QStringLiteral(
+	"云变换协模拟属性：井点 AI→属性 分箱条件分布 + 辅助随机场") );
     fg->addRow( QStringLiteral("垂向变程:"), gs_vrange_ );
     fg->addRow( QStringLiteral("Inline 变程:"), gs_ilrange_ );
     fg->addRow( QStringLiteral("Xline 变程:"), gs_crlrange_ );
@@ -516,10 +550,16 @@ void uiGeoDevKitInvDlg::buildUI()
     fg->addRow( QStringLiteral("砂体 AI 阈值:"), gs_cutoff_ );
     fg->addRow( QStringLiteral("目的层顶:"), gs_top_ );
     fg->addRow( QStringLiteral("目的层底:"), gs_base_ );
+    fg->addRow( QStringLiteral("上镶边层:"), gs_padtop_ );
+    fg->addRow( QStringLiteral("下镶边层:"), gs_padbase_ );
+    fg->addRow( gs_outpadchk_ );
     fg->addRow( QStringLiteral("硬约束 AI 下限:"), gs_aimin_ );
     fg->addRow( QStringLiteral("硬约束 AI 上限:"), gs_aimax_ );
     fg->addRow( gs_pdfchk_ );
+    fg->addRow( gs_phasechk_ );
+    fg->addRow( QStringLiteral("PDF 交替次数:"), gs_pdfiters_ );
     fg->addRow( gs_condchk_ );
+    fg->addRow( QStringLiteral("协模拟属性:"), gs_prop_ );
     ll->addWidget( gg );
 
     // ④ output
@@ -564,6 +604,8 @@ void uiGeoDevKitInvDlg::buildUI()
     figcombo_->addItem( QStringLiteral("GeoStat 平均 AI 剖面") );
     figcombo_->addItem( QStringLiteral("GeoStat AI 标准差剖面") );
     figcombo_->addItem( QStringLiteral("GeoStat 砂体概率剖面") );
+    figcombo_->addItem( QStringLiteral("GeoStat 协模拟属性均值剖面") );
+    figcombo_->addItem( QStringLiteral("GeoStat 协模拟属性标准差剖面") );
     fhl->addWidget( ft );
     fhl->addWidget( figcombo_, 1 );
     rl->addLayout( fhl );
@@ -667,7 +709,13 @@ void uiGeoDevKitInvDlg::updateAlgVisibility()
     if ( gs_aimin_ ) gsw << gs_aimin_;
     if ( gs_aimax_ ) gsw << gs_aimax_;
     if ( gs_pdfchk_ ) gsw << gs_pdfchk_;
+    if ( gs_phasechk_ ) gsw << gs_phasechk_;
+    if ( gs_pdfiters_ ) gsw << gs_pdfiters_;
     if ( gs_condchk_ ) gsw << gs_condchk_;
+    if ( gs_padtop_ ) gsw << gs_padtop_;
+    if ( gs_padbase_ ) gsw << gs_padbase_;
+    if ( gs_outpadchk_ ) gsw << gs_outpadchk_;
+    if ( gs_prop_ ) gsw << gs_prop_;
     for ( QWidget* w : gsw )
 	w->setEnabled( gs );
 }
@@ -1234,6 +1282,14 @@ void uiGeoDevKitInvDlg::runInversion()
 	    prm.ai_max_limit = (float)gs_aimax_->value();
 	    prm.use_pdf_transform = gs_pdfchk_ && gs_pdfchk_->isChecked();
 	    prm.condition_wells = gs_condchk_ && gs_condchk_->isChecked();
+	    prm.pad_top_ms = gs_padtop_ ? (float)gs_padtop_->value() : 0.f;
+	    prm.pad_base_ms = gs_padbase_ ? (float)gs_padbase_->value() : 0.f;
+	    prm.output_pads = gs_outpadchk_ && gs_outpadchk_->isChecked();
+	    prm.layers = gs_layersOverride_;
+	    prm.multi_phase_pdf = !gs_phasechk_ || gs_phasechk_->isChecked();
+	    prm.pdf_iters = gs_pdfiters_ ? gs_pdfiters_->value() : 1;
+	    prm.prop_name = gs_prop_ ? gs_prop_->currentData().toString()
+				     : QString();
 	    {
 		QStringList allw;
 		GeoDevInv::listWellNames( allw );
@@ -1449,6 +1505,42 @@ void uiGeoDevKitInvDlg::writeToSurvey()
 		logMsg( QStringLiteral("%1 体写入失败：%2").arg( name ).arg( err ) );
 	    }
 	}
+	if ( geo_.prop_mean.size()==geo_.grid.total() )
+	{
+	    struct GsPropOut
+	    {
+		const char* suffix;
+		const std::vector<float>* data;
+		const char* type;
+	    };
+	    const GsPropOut pouts[] = {
+		{ "_GeoStat_PropMean", &geo_.prop_mean, "PropMean" },
+		{ "_GeoStat_PropStd",  &geo_.prop_std,  "PropStd" }
+	    };
+	    for ( const GsPropOut& o : pouts )
+	    {
+		const QString name = clean + QString::fromLatin1( o.suffix );
+		if ( o.data->size()!=geo_.grid.total() )
+		    continue;
+		QString key, err;
+		if ( GeoDevInv::writeVolume( name, geo_.grid, *o.data,
+					     o.type, key, err ) )
+		{
+		    anyOk = true;
+		    rep += QStringLiteral("已写入 %1 体：%2  (%3)\n")
+			   .arg( QString::fromLatin1(o.type) )
+			   .arg( name ).arg( key );
+		    logMsg( QStringLiteral("已写入 %1 体：%2 (%3)")
+			    .arg( QString::fromLatin1(o.type) )
+			    .arg( name ).arg( key ) );
+		}
+		else
+		{
+		    rep += QStringLiteral("%1 体写入失败：%2\n")
+			   .arg( name ).arg( err );
+		}
+	    }
+	}
 	QApplication::restoreOverrideCursor();
 	busy_ = false;
 	lastWriteReport_ = rep;
@@ -1614,6 +1706,36 @@ void uiGeoDevKitInvDlg::exportResults( bool interactive )
 	    glines << QStringLiteral("png: %1").arg(gp3);
 	if ( renderSection( geo_.grid, geo_.p50 ).save(gp4) )
 	    glines << QStringLiteral("png: %1").arg(gp4);
+	if ( geo_.prop_mean.size()==geo_.grid.total() &&
+	     geo_.prop_std.size()==geo_.grid.total() )
+	{
+	    const QString ppm = dir + QStringLiteral("/geostat_prop_mean.f32");
+	    const QString pps = dir + QStringLiteral("/geostat_prop_std.f32");
+	    if ( GeoDevInv::writeF32( ppm, geo_.prop_mean, gerr ) )
+		glines << QStringLiteral("f32: %1 (%2 floats)")
+			  .arg(ppm).arg(geo_.prop_mean.size());
+	    else
+	    {
+		gok = false;
+		glines << QStringLiteral("f32 写出失败: %1").arg(gerr);
+	    }
+	    if ( GeoDevInv::writeF32( pps, geo_.prop_std, gerr ) )
+		glines << QStringLiteral("f32: %1 (%2 floats)")
+			  .arg(pps).arg(geo_.prop_std.size());
+	    else
+	    {
+		gok = false;
+		glines << QStringLiteral("f32 写出失败: %1").arg(gerr);
+	    }
+	    const QString pp1 = dir +
+		QStringLiteral("/geostat_prop_mean_section.png");
+	    const QString pp2 = dir +
+		QStringLiteral("/geostat_prop_std_section.png");
+	    if ( renderSection( geo_.grid, geo_.prop_mean ).save(pp1) )
+		glines << QStringLiteral("png: %1").arg(pp1);
+	    if ( renderSection( geo_.grid, geo_.prop_std ).save(pp2) )
+		glines << QStringLiteral("png: %1").arg(pp2);
+	}
 	QString report;
 	report += QStringLiteral("GeoDevInv 地质统计学反演成果报告\n");
 	report += QStringLiteral("====================================\n\n");
@@ -1785,6 +1907,10 @@ void uiGeoDevKitInvDlg::updatePreview()
 	img = renderSection( geo_.grid, geo_.std_ai );
     else if ( geo_.ok && idx==8 && !geo_.sand_prob.empty() )
 	img = renderSection( geo_.grid, geo_.sand_prob );
+    else if ( geo_.ok && idx==9 && !geo_.prop_mean.empty() )
+	img = renderSection( geo_.grid, geo_.prop_mean );
+    else if ( geo_.ok && idx==10 && !geo_.prop_std.empty() )
+	img = renderSection( geo_.grid, geo_.prop_std );
     else if ( idx==2 && tie_.ok )
 	img = renderTie();
     else if ( res_.ok && res_.is_bli && idx==3 && !res_.residual.empty() )
@@ -2131,6 +2257,53 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	if ( !pdfenv.isEmpty() ) gs_pdfchk_->setChecked( pdfenv=="1" );
 	if ( qgetenv("OD_GEODEVKIT_INV_GS_COND")=="0" )
 	    gs_condchk_->setChecked( false );
+	dv = gs_padtop_->value();
+	envd( "OD_GEODEVKIT_INV_GS_PADTOP", dv );
+	gs_padtop_->setValue( dv );
+	dv = gs_padbase_->value();
+	envd( "OD_GEODEVKIT_INV_GS_PADBASE", dv );
+	gs_padbase_->setValue( dv );
+	const QByteArray phaseenv = qgetenv( "OD_GEODEVKIT_INV_GS_PHASE" );
+	if ( !phaseenv.isEmpty() )
+	    gs_phasechk_->setChecked( phaseenv!="0" );
+	if ( qgetenv("OD_GEODEVKIT_INV_GS_OUTPADS")=="1" )
+	    gs_outpadchk_->setChecked( true );
+	const QByteArray pdfitenv = qgetenv( "OD_GEODEVKIT_INV_GS_PDFITERS" );
+	if ( !pdfitenv.isEmpty() )
+	    gs_pdfiters_->setValue( pdfitenv.toInt() );
+	const QByteArray propenv = qgetenv( "OD_GEODEVKIT_INV_GS_PROP" );
+	if ( !propenv.isEmpty() )
+	{
+	    const QString pv = QString::fromLatin1( propenv ).trimmed().toLower();
+	    int pidx = 0;
+	    if ( pv==QStringLiteral("vp") ) pidx = 1;
+	    else if ( pv==QStringLiteral("rho") || pv==QStringLiteral("density")
+		      || pv==QStringLiteral("dens") ) pidx = 2;
+	    else if ( pv==QStringLiteral("vs") ) pidx = 3;
+	    else if ( pv==QStringLiteral("vpvs") || pv==QStringLiteral("vp/vs") )
+		pidx = 4;
+	    gs_prop_->setCurrentIndex( pidx );
+	}
+	const QByteArray layersenv = qgetenv( "OD_GEODEVKIT_INV_GS_LAYERS" );
+	gs_layersOverride_.clear();
+	if ( !layersenv.isEmpty() )
+	{
+	    const QStringList lparts = QString::fromLatin1( layersenv )
+		.split( QLatin1Char(';'), Qt::SkipEmptyParts );
+	    for ( const QString& lp : lparts )
+	    {
+		const QStringList ff = lp.split( QLatin1Char(',') );
+		if ( ff.size()<2 )
+		    continue;
+		GeoDevInv::GeoStatLayer gl;
+		gl.top_ms = ff[0].trimmed().toFloat();
+		gl.base_ms = ff[1].trimmed().toFloat();
+		if ( ff.size()>2 ) gl.pad_top_ms = ff[2].trimmed().toFloat();
+		if ( ff.size()>3 ) gl.pad_base_ms = ff[3].trimmed().toFloat();
+		if ( ff.size()>4 ) gl.sand_ai_cutoff = ff[4].trimmed().toFloat();
+		gs_layersOverride_.push_back( gl );
+	    }
+	}
     }
     {
 	const QByteArray outenv = qgetenv( "OD_GEODEVKIT_INV_OUT" );
@@ -2245,6 +2418,20 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	txt += "gs_pdf_n=" + QByteArray::number( geo_.pdf_n ) + "\n";
 	txt += "gs_pdf_mean=" + QByteArray::number( geo_.pdf_mean, 'g', 8 ) + "\n";
 	txt += "gs_pdf_std=" + QByteArray::number( geo_.pdf_std, 'g', 8 ) + "\n";
+	txt += "gs_layers=" + QByteArray::number( geo_.n_layers ) + "\n";
+	txt += "gs_pad_n=" + QByteArray::number( geo_.pad_n ) + "\n";
+	txt += "gs_sand_n=" + QByteArray::number( geo_.sand_n ) + "\n";
+	txt += "gs_mud_n=" + QByteArray::number( geo_.mud_n ) + "\n";
+	txt += "gs_pdf_iters=" + QByteArray::number( geo_.pdf_iters ) + "\n";
+	if ( !geo_.prop_name.isEmpty() )
+	{
+	    txt += "gs_prop_name=" + geo_.prop_name.toUtf8() + "\n";
+	    txt += "gs_prop_bins=" + QByteArray::number( geo_.prop_bins ) + "\n";
+	    txt += "gs_prop_n=" + QByteArray::number( geo_.prop_n ) + "\n";
+	    txt += "gs_prop_corr=" + QByteArray::number( geo_.prop_corr, 'g', 8 ) + "\n";
+	    txt += "gs_prop_mean=" + QByteArray::number( geo_.prop_mean_all, 'g', 8 ) + "\n";
+	    txt += "gs_prop_std=" + QByteArray::number( geo_.prop_std_all, 'g', 8 ) + "\n";
+	}
 	txt += "gs_syn_pct=" + QByteArray::number( geo_.syn_pct, 'g', 8 ) + "\n";
 	txt += "gs_resid_pct=" + QByteArray::number( geo_.resid_pct, 'g', 8 ) + "\n";
 	txt += "gs_trace_corr=" + QByteArray::number( geo_.trace_corr, 'g', 8 ) + "\n";
