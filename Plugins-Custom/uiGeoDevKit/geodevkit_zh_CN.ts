@@ -16,6 +16,14 @@
         <translation>Fomo 波场正演模拟...</translation>
     </message>
     <message>
+        <source>Layered Velocity Model Painter...</source>
+        <translation>层状速度模型画图建模...</translation>
+    </message>
+    <message>
+        <source>3D Velocity Model Painter...</source>
+        <translation>三维速度模型画图建模...</translation>
+    </message>
+    <message>
         <source>Full Waveform Inversion (FWI)...</source>
         <translation>全波形反演 FWI 速度建模...</translation>
     </message>

@@ -45,6 +45,7 @@ ________________________________________________________________________
 #include "uigeodevkitradar.h"
 #include "uigeodevkitfomo.h"
 #include "uigeodevkitlelmodel.h"
+#include "uigeodevkitlelmodel3d.h"
 #include "uigeodevkitfwi.h"
 
 #include "callback.h"
@@ -116,6 +117,7 @@ private:
     void		showRadarDlg(CallBacker*);
     void		showFomoDlg(CallBacker*);
     void		showVelModelDlg(CallBacker*);
+    void		showVelModel3DDlg(CallBacker*);
     void		showFWIDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
@@ -149,6 +151,9 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("Layered Velocity Model Painter..."),
 		mCB(this,uiGeoDevKitMgr,showVelModelDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("3D Velocity Model Painter..."),
+		mCB(this,uiGeoDevKitMgr,showVelModel3DDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Full Waveform Inversion (FWI)..."),
 		mCB(this,uiGeoDevKitMgr,showFWIDlg) ) );
@@ -381,6 +386,14 @@ void uiGeoDevKitMgr::showVelModelDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showVelModel3DDlg( CallBacker* )
+{
+    // 三维层状速度模型画图建模：切片视图 + Vp/Vs/密度 + 三维平面断层 + 震源。
+    // 也可从 Fomo 正演对话框（3D 模式）的“打开三维画图建模器…”打开并回传。
+    uiGeoDevKitVelModel3DDlg::showDlg();
+}
+
+
 void uiGeoDevKitMgr::showFWIDlg( CallBacker* )
 {
     // 全波形反演：Python/numpy 或 Madagascar sffwi2d 外部进程 +
@@ -454,6 +467,11 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( qgetenv("OD_GEODEVKIT_VELMODEL")=="1" )
 	QTimer::singleShot( 2600, [](){
 	    uiGeoDevKitVelModelDlg::showDlg(); } );
+
+    // 三维画图建模器：OD_GEODEVKIT_VELMODEL3D=1 时启动后自动弹出。
+    if ( qgetenv("OD_GEODEVKIT_VELMODEL3D")=="1" )
+	QTimer::singleShot( 2700, [](){
+	    uiGeoDevKitVelModel3DDlg::showDlg(); } );
 
     // 全波形反演向导：OD_GEODEVKIT_FWI=1 时启动后自动弹出。
     if ( qgetenv("OD_GEODEVKIT_FWI")=="1" )

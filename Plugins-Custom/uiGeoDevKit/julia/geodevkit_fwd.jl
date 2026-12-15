@@ -75,12 +75,101 @@ function writef32(path, d::AbstractVector{<:Real})
     end
 end
 
+# ── 3D 声波 / 弹性波正演（Fomo.acoustic3d / Fomo.elastic3d）──────────────
+# 模型数组 [nx, ny, nz]；震源 sx/sy/sz 与接收器 rx/ry/rz 均为 1 基索引。
+# 输出三分量 seis_vx.f32 / seis_vy.f32 / seis_vz.f32，
+# 每个文件 nrec*nt 浮点，道优先（第 r 道 = 文件偏移 r*nt）。
+function run3d(dir, p)
+    mode = lowercase(getval(p, "mode", "acoustic"))
+    mode in ("acoustic", "elastic") || error("未知的波型 mode=$mode")
+
+    nx = geti(p, "nx", 61)
+    ny = geti(p, "ny", 61)
+    nz = geti(p, "nz", 51)
+    dh = Float32(getf(p, "dh", 10.0))
+    dt = Float32(getf(p, "dt", 0.0008))
+    nt = geti(p, "nt", 300)
+    f0 = Float32(getf(p, "f0", 15.0))
+    nbc = geti(p, "nbc", 20)
+    fd_order = geti(p, "fd_order", 4)
+
+    sx = getivec(p, "sx", [nx ÷ 2 + 1])
+    sy = getivec(p, "sy", [ny ÷ 2 + 1])
+    sz = getivec(p, "sz", [3])
+    (length(sx) == length(sy) && length(sx) == length(sz)) ||
+        error("震源 sx/sy/sz 数量必须一致")
+    rx = getivec(p, "rx", Int[])
+    ry = getivec(p, "ry", Int[])
+    rz = getivec(p, "rz", Int[])
+    isempty(rx) && error("接收器列表为空")
+    (length(rx) == length(ry) && length(rx) == length(rz)) ||
+        error("接收器 rx/ry/rz 数量必须一致")
+
+    vp = reshape(readf32(joinpath(dir, "vp.f32"), nx * ny * nz), nx, ny, nz)
+    rho = reshape(readf32(joinpath(dir, "rho.f32"), nx * ny * nz), nx, ny, nz)
+    if mode == "elastic"
+        vs = reshape(readf32(joinpath(dir, "vs.f32"), nx * ny * nz), nx, ny, nz)
+        vs[vs .<= 0.0f0] .= 1.0f0
+    else
+        vs = similar(vp)
+    end
+
+    vpos = [v for v in vp if v > 0.0f0]
+    isempty(vpos) && error("速度模型没有正速度值")
+    v_ref = Float32(minimum(vpos))
+
+    println("Fomo 3D 正演: mode=$mode nx=$nx ny=$ny nz=$nz nt=$nt f0=$f0 nsrc=$(length(sx)) nrec=$(length(rx))")
+    ktime = 0.0
+    open(joinpath(dir, "report.txt"), "w") do io
+        write(io, "dim=3\n")
+        write(io, "mode=$mode\n")
+        write(io, "nx=$nx\n")
+        write(io, "ny=$ny\n")
+        write(io, "nz=$nz\n")
+        write(io, "nrec=$(length(rx))\n")
+        write(io, "nt=$nt\n")
+        write(io, "gpu=$(CUDA.name(CUDA.device()))\n")
+
+        if mode == "elastic"
+            svx, svy, svz, _ = elastic3d(vp, vs, rho, dh, dt, nt, f0;
+                sx=sx, sy=sy, sz=sz, rx=rx, ry=ry, rz=rz,
+                nbc=nbc, fd_order=fd_order, v_ref=v_ref)
+        else
+            # 3D 声波求解器同样记录 vx/vy/vz 三个速度分量
+            svx, svy, svz, _ = acoustic3d(vp, rho, dh, dt, nt, f0;
+                sx=sx, sy=sy, sz=sz, rx=rx, ry=ry, rz=rz,
+                nbc=nbc, fd_order=fd_order, v_ref=v_ref)
+        end
+
+        writef32(joinpath(dir, "seis_vx.f32"), vec(permutedims(Array(svx))))
+        writef32(joinpath(dir, "seis_vy.f32"), vec(permutedims(Array(svy))))
+        writef32(joinpath(dir, "seis_vz.f32"), vec(permutedims(Array(svz))))
+        mxvx = maximum(abs.(svx))
+        mxvy = maximum(abs.(svy))
+        mxvz = maximum(abs.(svz))
+        write(io, "maxabs_vx=$mxvx\n")
+        write(io, "maxabs_vy=$mxvy\n")
+        write(io, "maxabs_vz=$mxvz\n")
+        write(io, "rms_vx=$(sqrt(mean(Array(svx) .^ 2)))\n")
+        write(io, "rms_vy=$(sqrt(mean(Array(svy) .^ 2)))\n")
+        write(io, "rms_vz=$(sqrt(mean(Array(svz) .^ 2)))\n")
+        println("FOMO_OK 3d $mode nrec=$(size(svz,1)) nt=$(size(svz,2)) maxabs_vx=$mxvx maxabs_vy=$mxvy maxabs_vz=$mxvz")
+    end
+end
+
+
 function main()
     isempty(ARGS) && error("用法: julia geodevkit_fwd.jl <workdir>")
     dir = ARGS[1]
     isdir(dir) || error("工作目录不存在: $dir")
 
     p = readparams(joinpath(dir, "params.txt"))
+
+    dim = geti(p, "dim", 2)
+    if dim == 3
+        run3d(dir, p)
+        return
+    end
 
     mode = lowercase(getval(p, "mode", "acoustic"))
     mode in ("acoustic", "elastic") || error("未知的波型 mode=$mode")
@@ -149,8 +238,8 @@ function main()
                             v_ref=v_ref, verbose=false)
             svx = Array(res.seis_vx)
             svz = Array(res.seis_vz)
-            writef32(joinpath(dir, "seis_vx.f32"), vec(svx))
-            writef32(joinpath(dir, "seis_vz.f32"), vec(svz))
+            writef32(joinpath(dir, "seis_vx.f32"), vec(permutedims(svx)))
+            writef32(joinpath(dir, "seis_vz.f32"), vec(permutedims(svz)))
             ktime = get(res.stats, :kernel_time_s, 0.0)
             mxvx = maximum(abs.(svx))
             mxvz = maximum(abs.(svz))
@@ -166,7 +255,7 @@ function main()
                              nbc=nbc, fd_order=fd_order, boundary=boundary,
                              v_ref=v_ref, verbose=false)
             seis = Array(res.seis_p)  # [nrec × nt], Julia 列主序
-            writef32(joinpath(dir, "seis.f32"), vec(seis))
+            writef32(joinpath(dir, "seis.f32"), vec(permutedims(seis)))
             ktime = haskey(res, :stats) ? get(res.stats, :kernel_time_s, 0.0) : 0.0
             mx = maximum(abs.(seis))
             write(io, "maxabs=$mx\n")

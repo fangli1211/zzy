@@ -41,6 +41,8 @@ set( OD_MODULE_SOURCES
     geodevkitjulia.cc
     geodevkitlelmodel.cc
     uigeodevkitlelmodel.cc
+    geodevkitlelmodel3d.cc
+    uigeodevkitlelmodel3d.cc
     uigeodevkitfomo.cc
     geodevkitfwi.cc
     uigeodevkitfwi.cc
@@ -78,6 +80,8 @@ set( OD_MODULE_INCFILES
     geodevkitjulia.h
     geodevkitlelmodel.h
     uigeodevkitlelmodel.h
+    geodevkitlelmodel3d.h
+    uigeodevkitlelmodel3d.h
     uigeodevkitfomo.h
     geodevkitfwi.h
     uigeodevkitfwi.h

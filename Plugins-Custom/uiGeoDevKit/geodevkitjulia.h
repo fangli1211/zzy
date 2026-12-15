@@ -82,6 +82,35 @@ public:
 			BufferString& report,BufferString& err,
 			const Progress& =Progress() );
 
+    /*! 3D acoustic forward modelling (Fomo.acoustic3d).
+	vp/rho: nx*ny*nz floats (x fastest, then y, then z); geometry are
+	1-based grid indices. Outputs three velocity components, each
+	nrec*nt floats trace-major (trace r = &seis[r*nt]). */
+    bool		forward3D( const float* vp,const float* rho,
+			int nx,int ny,int nz,
+			float dh,float dt,int nt,float f0,int nbc,int fdorder,
+			const std::vector<int>& sxs,const std::vector<int>& sys,
+			const std::vector<int>& szs,
+			const std::vector<int>& rxs,const std::vector<int>& rys,
+			const std::vector<int>& rzs,
+			std::vector<float>& seisvx,std::vector<float>& seisvy,
+			std::vector<float>& seisvz,
+			BufferString& report,BufferString& err,
+			const Progress& =Progress() );
+
+    /*! 3D elastic forward modelling (Fomo.elastic3d). */
+    bool		forwardElastic3D( const float* vp,const float* vs,
+			const float* rho,int nx,int ny,int nz,
+			float dh,float dt,int nt,float f0,int nbc,int fdorder,
+			const std::vector<int>& sxs,const std::vector<int>& sys,
+			const std::vector<int>& szs,
+			const std::vector<int>& rxs,const std::vector<int>& rys,
+			const std::vector<int>& rzs,
+			std::vector<float>& seisvx,std::vector<float>& seisvy,
+			std::vector<float>& seisvz,
+			BufferString& report,BufferString& err,
+			const Progress& =Progress() );
+
     /*! Temp directory of the last call; kept on failure for inspection. */
     const char*		lastWorkDir() const	{ return workdir_.buf(); }
 
@@ -98,6 +127,16 @@ private:
 			     std::vector<float>* seis,std::vector<float>* seisvx,
 			     std::vector<float>* seisvz,BufferString& report,
 			     BufferString& err,const Progress& );
+    bool		run3D( bool elastic,const float* vp,const float* vs,
+			       const float* rho,int nx,int ny,int nz,
+			       float dh,float dt,int nt,float f0,int nbc,int fdorder,
+			       const std::vector<int>& sxs,const std::vector<int>& sys,
+			       const std::vector<int>& szs,
+			       const std::vector<int>& rxs,const std::vector<int>& rys,
+			       const std::vector<int>& rzs,
+			       std::vector<float>& seisvx,std::vector<float>& seisvy,
+			       std::vector<float>& seisvz,BufferString& report,
+			       BufferString& err,const Progress& );
 
     BufferString	exe_;
     BufferString	scriptdir_;

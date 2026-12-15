@@ -478,3 +478,177 @@ bool GeoDevJuliaBridge::run( bool elastic,const float* vp,const float* vs,
 
     return true;
 }
+
+
+bool GeoDevJuliaBridge::forward3D( const float* vp,const float* rho,
+	int nx,int ny,int nz,float dh,float dt,int nt,float f0,
+	int nbc,int fdorder,
+	const std::vector<int>& sxs,const std::vector<int>& sys,
+	const std::vector<int>& szs,
+	const std::vector<int>& rxs,const std::vector<int>& rys,
+	const std::vector<int>& rzs,
+	std::vector<float>& seisvx,std::vector<float>& seisvy,
+	std::vector<float>& seisvz,
+	BufferString& report,BufferString& err,const Progress& prog )
+{
+    seisvx.clear(); seisvy.clear(); seisvz.clear();
+    return run3D( false,vp,nullptr,rho,nx,ny,nz,dh,dt,nt,f0,nbc,fdorder,
+		  sxs,sys,szs,rxs,rys,rzs,seisvx,seisvy,seisvz,
+		  report,err,prog );
+}
+
+
+bool GeoDevJuliaBridge::forwardElastic3D( const float* vp,const float* vs,
+	const float* rho,int nx,int ny,int nz,float dh,float dt,int nt,
+	float f0,int nbc,int fdorder,
+	const std::vector<int>& sxs,const std::vector<int>& sys,
+	const std::vector<int>& szs,
+	const std::vector<int>& rxs,const std::vector<int>& rys,
+	const std::vector<int>& rzs,
+	std::vector<float>& seisvx,std::vector<float>& seisvy,
+	std::vector<float>& seisvz,
+	BufferString& report,BufferString& err,const Progress& prog )
+{
+    seisvx.clear(); seisvy.clear(); seisvz.clear();
+    return run3D( true,vp,vs,rho,nx,ny,nz,dh,dt,nt,f0,nbc,fdorder,
+		  sxs,sys,szs,rxs,rys,rzs,seisvx,seisvy,seisvz,
+		  report,err,prog );
+}
+
+
+bool GeoDevJuliaBridge::run3D( bool elastic,const float* vp,const float* vs,
+	const float* rho,int nx,int ny,int nz,float dh,float dt,int nt,
+	float f0,int nbc,int fdorder,
+	const std::vector<int>& sxs,const std::vector<int>& sys,
+	const std::vector<int>& szs,
+	const std::vector<int>& rxs,const std::vector<int>& rys,
+	const std::vector<int>& rzs,
+	std::vector<float>& seisvx,std::vector<float>& seisvy,
+	std::vector<float>& seisvz,BufferString& report,BufferString& err,
+	const Progress& prog )
+{
+    report.setEmpty();
+    if ( !prepare(err) ) return false;
+    if ( nx<=0 || ny<=0 || nz<=0 || nt<=0 || !vp || !rho )
+    {
+	setErr( err, QStringLiteral("三维网格尺寸或模型数组无效。") );
+	return false;
+    }
+    if ( elastic && !vs )
+    {
+	setErr( err, QStringLiteral("弹性波模式缺少 Vs 模型。") );
+	return false;
+    }
+    if ( sxs.size()!=sys.size() || sxs.size()!=szs.size() )
+    {
+	setErr( err, QStringLiteral("震源 sx/sy/sz 数量不一致。") );
+	return false;
+    }
+    if ( rxs.empty() || rxs.size()!=rys.size() || rxs.size()!=rzs.size() )
+    {
+	setErr( err, QStringLiteral("接收器 rx/ry/rz 不能为空且数量需一致。") );
+	return false;
+    }
+
+    QStringList sxparts, syparts, szparts, rxparts, ryparts, rzparts;
+    if ( sxs.empty() )
+    {
+	sxparts << QString::number( nx/2 + 1 );
+	syparts << QString::number( ny/2 + 1 );
+	szparts << QString::number( 3 );
+    }
+    else
+    {
+	for ( size_t i=0; i<sxs.size(); i++ )
+	{
+	    sxparts << QString::number( std::clamp(sxs[i],1,nx) );
+	    syparts << QString::number( std::clamp(sys[i],1,ny) );
+	    szparts << QString::number( std::clamp(szs[i],1,nz) );
+	}
+    }
+    for ( size_t i=0; i<rxs.size(); i++ )
+    {
+	rxparts << QString::number( std::clamp(rxs[i],1,nx) );
+	ryparts << QString::number( std::clamp(rys[i],1,ny) );
+	rzparts << QString::number( std::clamp(rzs[i],1,nz) );
+    }
+
+    const int nrec = (int)rxs.size();
+    const size_t total = (size_t)nx*ny*nz;
+    const QString dir = makeWorkDir();
+    workdir_ = dir.toLocal8Bit().constData();
+    const QString vpf = dir + QStringLiteral("/vp.f32");
+    const QString vsf = dir + QStringLiteral("/vs.f32");
+    const QString rhof = dir + QStringLiteral("/rho.f32");
+    const QString pf = dir + QStringLiteral("/params.txt");
+    const QString repf = dir + QStringLiteral("/report.txt");
+
+    QString why;
+    if ( !writeF32(vpf,vp,total,why) ||
+	 !writeF32(rhof,rho,total,why) ||
+	 (elastic && !writeF32(vsf,vs,total,why)) )
+    {
+	setErr( err, QStringLiteral("写入三维速度/密度临时文件失败：%1").arg(why) );
+	return false;
+    }
+
+    const QString params = QStringLiteral(
+	"dim=3\nmode=%1\nnx=%2\nny=%3\nnz=%4\n"
+	"dh=%5\ndt=%6\nnt=%7\nf0=%8\nnbc=%9\nfd_order=%10\n"
+	"sx=[%11]\nsy=[%12]\nsz=[%13]\nnsrc=%14\n"
+	"rx=[%15]\nry=[%16]\nrz=[%17]\n" )
+	.arg(elastic ? QStringLiteral("elastic") : QStringLiteral("acoustic"))
+	.arg(nx).arg(ny).arg(nz)
+	.arg(dh,0,'g',8).arg(dt,0,'g',10)
+	.arg(nt).arg(f0,0,'g',8)
+	.arg(std::max(1,nbc)).arg(fdorder)
+	.arg(sxparts.join(QStringLiteral(",")))
+	.arg(syparts.join(QStringLiteral(",")))
+	.arg(szparts.join(QStringLiteral(",")))
+	.arg(sxparts.size())
+	.arg(rxparts.join(QStringLiteral(",")))
+	.arg(ryparts.join(QStringLiteral(",")))
+	.arg(rzparts.join(QStringLiteral(",")));
+    const QByteArray paramsbytes = params.toLocal8Bit();
+    QFile pfile( pf );
+    if ( !pfile.open(QIODevice::WriteOnly) ||
+	 pfile.write(paramsbytes)!=paramsbytes.size() )
+    {
+	setErr( err, QStringLiteral("写入三维正演参数文件失败。") );
+	return false;
+    }
+    pfile.close();
+
+    const QString script = QString::fromLocal8Bit( scriptdir_.buf() ) +
+			   QStringLiteral("/geodevkit_fwd.jl");
+    const QByteArray a1 = script.toLocal8Bit();
+    const QByteArray a2 = dir.toLocal8Bit();
+    const char* args[] = { "--startup-file=no", a1.constData(),
+			   a2.constData() };
+    BufferString log;
+    const bool ok = exec( args,3,log,1800000,prog );
+    if ( !ok )
+    {
+	QFile ef( dir + QStringLiteral("/error.txt") );
+	QString detail;
+	if ( ef.open(QIODevice::ReadOnly) )
+	    detail = QString::fromLocal8Bit( ef.readAll() );
+	if ( detail.isEmpty() ) detail = QString::fromLocal8Bit( log.buf() );
+	setErr( err, QStringLiteral("Fomo 3D 正演失败：%1").arg(detail) );
+	return false;
+    }
+
+    const size_t expect = (size_t)nrec*(size_t)nt;
+    if ( !readF32(dir + QStringLiteral("/seis_vx.f32"),seisvx,expect,why) ||
+	 !readF32(dir + QStringLiteral("/seis_vy.f32"),seisvy,expect,why) ||
+	 !readF32(dir + QStringLiteral("/seis_vz.f32"),seisvz,expect,why) )
+    {
+	setErr( err, QStringLiteral("Fomo 3D 三分量记录无效：%1").arg(why) );
+	return false;
+    }
+
+    QFile rf( repf );
+    if ( rf.open(QIODevice::ReadOnly) )
+	report = rf.readAll().constData();
+    return true;
+}

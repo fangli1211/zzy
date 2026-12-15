@@ -12,6 +12,7 @@ ________________________________________________________________________
 
 #include "uigeodevkitfomo.h"
 #include "uigeodevkitlelmodel.h"
+#include "uigeodevkitlelmodel3d.h"
 #include "geodevkitlelmodel.h"
 #include "geodevkitjulia.h"
 
@@ -92,13 +93,14 @@ static QString defaultDepot()
 uiGeoDevKitFomoDlg::uiGeoDevKitFomoDlg( QWidget* p )
     : QDialog(p)
 {
-    setWindowTitle( QStringLiteral("Fomo 波场正演 · 声波 / 弹性波（Julia / CUDA）") );
+    setWindowTitle( QStringLiteral("Fomo 波场正演 · 2D / 3D 声波 / 弹性波（Julia / CUDA）") );
     setWindowFlags( windowFlags() | Qt::WindowMaximizeButtonHint );
     buildUI();
     connectSignals();
     restoreSettings();
     sourcecols_ = QVector<int>{ sx_->value() };
     sourcerows_ = QVector<int>{ sz_->value() };
+    dimChanged();
     waveModeChanged();
     vsSourceChanged();
     modelChanged();
@@ -131,6 +133,8 @@ void uiGeoDevKitFomoDlg::showDlg()
     if ( !autoenv.isEmpty() )
 	QTimer::singleShot( 1500, thedlg, [autoenv](){
 	    if ( !thedlg ) return;
+	    if ( qgetenv("OD_GEODEVKIT_FOMO_3D")=="1" )
+		thedlg->dimcombo_->setCurrentIndex( 1 );
 	    if ( qgetenv("OD_GEODEVKIT_FOMO_ELASTIC")=="1" )
 	    {
 		thedlg->wavecombo_->setCurrentIndex( 1 );
@@ -138,21 +142,34 @@ void uiGeoDevKitFomoDlg::showDlg()
 	    }
 	    if ( qgetenv("OD_GEODEVKIT_FOMO_COMP")=="1" )
 		thedlg->compcombo_->setCurrentIndex( 1 );
+	    if ( qgetenv("OD_GEODEVKIT_FOMO_COMP2")=="1" )
+		thedlg->compcombo_->setCurrentIndex( 2 );
 	    thedlg->runForward();
 	    const QString dir = QString::fromLocal8Bit( autoenv.constData() );
 	    QDir().mkpath( dir );
 	    const QString png = dir + QStringLiteral("/fomo_result.png");
 	    thedlg->grab().save( png );
+	    QString compname;
+	    if ( !thedlg->isElastic() && !thedlg->is3D() )
+		compname = QStringLiteral("p");
+	    else if ( thedlg->is3D() )
+	    {
+		const int ci = thedlg->compcombo_->currentIndex();
+		compname = ci==0 ? QStringLiteral("vz")
+			 : ci==1 ? QStringLiteral("vx")
+				 : QStringLiteral("vy");
+	    }
+	    else
+		compname = thedlg->compcombo_->currentIndex()==1
+			   ? QStringLiteral("vx") : QStringLiteral("vz");
 	    QFile f( dir + QStringLiteral("/fomo_result.txt") );
 	    if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
 	    {
 		QTextStream ts( &f );
-		ts << QStringLiteral("wave=%1\ncomponent=%2\nnrec=%3\nnt=%4\nsamples=%5\n")
+		ts << QStringLiteral("dim=%1\nwave=%2\ncomponent=%3\nnrec=%4\nnt=%5\nsamples=%6\n")
+		      .arg(thedlg->is3D()?QStringLiteral("3d"):QStringLiteral("2d"))
 		      .arg(thedlg->isElastic()?QStringLiteral("elastic"):QStringLiteral("acoustic"))
-		      .arg(thedlg->isElastic()
-			   ? (thedlg->compcombo_->currentIndex()==1
-			      ? QStringLiteral("vx") : QStringLiteral("vz"))
-			   : QStringLiteral("p"))
+		      .arg(compname)
 		      .arg(thedlg->nrec_).arg(thedlg->ntout_)
 		      .arg((int)thedlg->seis_.size());
 		if ( !thedlg->seis_.empty() )
@@ -181,7 +198,7 @@ void uiGeoDevKitFomoDlg::buildUI()
     brand->setStyleSheet( QStringLiteral(
 	"font-size:24px;color:#2f62bb;background:#eaf1fc;border-radius:9px;"
 	"padding:4px 12px;" ) );
-    QLabel* title = new QLabel( QStringLiteral("Fomo 波场正演 · 2D 声波 / 弹性波有限差分") );
+    QLabel* title = new QLabel( QStringLiteral("Fomo 波场正演 · 2D / 3D 声波 / 弹性波有限差分") );
     title->setStyleSheet( QStringLiteral("font-size:18px;font-weight:600;") );
     hdr->addWidget( brand ); hdr->addWidget( title ); hdr->addStretch( 1 );
     QPushButton* envbtn = new QPushButton( QStringLiteral("环境自检") );
@@ -204,8 +221,13 @@ void uiGeoDevKitFomoDlg::buildUI()
     el->addRow( QStringLiteral("脚本目录:"), scriptdir_ );
     ll->addWidget( envgrp );
 
-    QGroupBox* gridgrp = new QGroupBox( QStringLiteral("波型 / 网格与震源") );
+    QGroupBox* gridgrp = new QGroupBox( QStringLiteral("维度 / 波型 / 网格与震源") );
     QFormLayout* gl = new QFormLayout( gridgrp );
+    gridform_ = gl;
+    dimcombo_ = new QComboBox;
+    dimcombo_->addItems( { QStringLiteral("2D（剖面）"),
+			   QStringLiteral("3D（三维体）") } );
+    gl->addRow( QStringLiteral("维度:"), dimcombo_ );
     wavecombo_ = new QComboBox;
     wavecombo_->addItems( { QStringLiteral("声波 (P)"),
 			     QStringLiteral("弹性波 (P-S)") } );
@@ -215,28 +237,34 @@ void uiGeoDevKitFomoDlg::buildUI()
     vsconst_->setDecimals(0); vsconst_->setValue(1100);
     gl->addRow( QStringLiteral("波型:"), wavecombo_ );
     nx_ = new QSpinBox; nx_->setRange(16,1024); nx_->setValue(120);
+    ny_ = new QSpinBox; ny_->setRange(8,256); ny_->setValue(61);
     nz_ = new QSpinBox; nz_->setRange(16,1024); nz_->setValue(100);
     dx_ = new QDoubleSpinBox; dx_->setRange(0.1,1000); dx_->setValue(10); dx_->setDecimals(2);
     dt_ = new QDoubleSpinBox; dt_->setDecimals(6); dt_->setRange(0.00001,0.1); dt_->setValue(0.001);
     nt_ = new QSpinBox; nt_->setRange(10,20000); nt_->setValue(300);
     f0_ = new QDoubleSpinBox; f0_->setRange(1,200); f0_->setValue(15); f0_->setDecimals(1);
     sx_ = new QSpinBox; sx_->setRange(0,1024); sx_->setValue(60);
+    sy_ = new QSpinBox; sy_->setRange(0,256); sy_->setValue(30);
     sz_ = new QSpinBox; sz_->setRange(0,1024); sz_->setValue(10);
     gl->addRow( QStringLiteral("nx（横向）:"), nx_ );
+    gl->addRow( QStringLiteral("ny（3D 测线间）:"), ny_ );
     gl->addRow( QStringLiteral("nz（纵向）:"), nz_ );
     gl->addRow( QStringLiteral("dx (m):"), dx_ );
     gl->addRow( QStringLiteral("dt (s):"), dt_ );
     gl->addRow( QStringLiteral("nt:"), nt_ );
     gl->addRow( QStringLiteral("主频 f0 (Hz):"), f0_ );
     gl->addRow( QStringLiteral("震源 sx:"), sx_ );
+    gl->addRow( QStringLiteral("震源 sy（3D）:"), sy_ );
     gl->addRow( QStringLiteral("震源 sz:"), sz_ );
     ll->addWidget( gridgrp );
 
     QGroupBox* rcvgrp = new QGroupBox( QStringLiteral("接收器排列") );
     QFormLayout* rl = new QFormLayout( rcvgrp );
+    rcvform_ = rl;
     rx0_ = new QSpinBox; rx0_->setRange(0,1024); rx0_->setValue(1);
     rx1_ = new QSpinBox; rx1_->setRange(0,1024); rx1_->setValue(119);
     rxstep_ = new QSpinBox; rxstep_->setRange(1,1024); rxstep_->setValue(4);
+    ry_ = new QSpinBox; ry_->setRange(0,256); ry_->setValue(30);
     rz_ = new QSpinBox; rz_->setRange(0,1024); rz_->setValue(10);
     nbc_ = new QSpinBox; nbc_->setRange(0,200); nbc_->setValue(20);
     fdorder_ = new QSpinBox; fdorder_->setRange(2,16); fdorder_->setValue(4);
@@ -245,6 +273,7 @@ void uiGeoDevKitFomoDlg::buildUI()
     rl->addRow( QStringLiteral("rx 起点:"), rx0_ );
     rl->addRow( QStringLiteral("rx 终点:"), rx1_ );
     rl->addRow( QStringLiteral("rx 步长:"), rxstep_ );
+    rl->addRow( QStringLiteral("ry（3D 固定 Y）:"), ry_ );
     rl->addRow( QStringLiteral("rz:"), rz_ );
     rl->addRow( QStringLiteral("吸收边界 nbc:"), nbc_ );
     rl->addRow( QStringLiteral("差分阶数:"), fdorder_ );
@@ -268,8 +297,11 @@ void uiGeoDevKitFomoDlg::buildUI()
     QPushButton* pickmodel = new QPushButton( QStringLiteral("选择…") );
     QHBoxLayout* mfl = new QHBoxLayout;
     mfl->addWidget( modelfile_,1 ); mfl->addWidget( pickmodel );
-    QPushButton* paintbtn = new QPushButton( QStringLiteral("打开画图建模器…") );
-    paintbtn->setStyleSheet( QStringLiteral(
+    paintbtn_ = new QPushButton( QStringLiteral("打开画图建模器…") );
+    paintbtn_->setStyleSheet( QStringLiteral(
+	"background:#e8f1e4;color:#27603a;border-color:#9cc6a5;" ) );
+    paint3dbtn_ = new QPushButton( QStringLiteral("打开三维画图建模器…") );
+    paint3dbtn_->setStyleSheet( QStringLiteral(
 	"background:#e8f1e4;color:#27603a;border-color:#9cc6a5;" ) );
     vl->addRow( QStringLiteral("模型类型:"), modelcombo_ );
     vl->addRow( QStringLiteral("上层速度 (m/s):"), vtop_ );
@@ -277,7 +309,8 @@ void uiGeoDevKitFomoDlg::buildUI()
     vl->addRow( QStringLiteral("界面深度 (格):"), vlayer_ );
     vl->addRow( freesurf_ );
     vl->addRow( QStringLiteral("f32 文件:"), mfl );
-    vl->addRow( paintbtn );
+    vl->addRow( paintbtn_ );
+    vl->addRow( paint3dbtn_ );
     ll->addWidget( velgrp );
 
     // S 波速度：弹性波模式才启用
@@ -366,12 +399,19 @@ void uiGeoDevKitFomoDlg::buildUI()
 		      this, [this](){ if (vscombo_->currentIndex()==1) buildVSModel(); } );
     QObject::connect( pickvs, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::loadVSFile );
     QObject::connect( pickmodel, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::loadModelFile );
-    QObject::connect( paintbtn, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::openModelPainter );
+    QObject::connect( paintbtn_, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::openModelPainter );
+    QObject::connect( paint3dbtn_, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::openModelPainter3D );
+    QObject::connect( dimcombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, [this](){ dimChanged(); } );
     QObject::connect( runbtn_, &QPushButton::clicked, this, &uiGeoDevKitFomoDlg::runForward );
     QObject::connect( sx_, QOverload<int>::of(&QSpinBox::valueChanged), this,
 		      [this](int v){
 			  if ( sourcecols_.isEmpty() ) sourcecols_ += v;
 			  else sourcecols_[0] = v; } );
+    QObject::connect( sy_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+		      [this](int v){
+			  if ( sourceinlines_.isEmpty() ) sourceinlines_ += v;
+			  else sourceinlines_[0] = v; } );
     QObject::connect( sz_, QOverload<int>::of(&QSpinBox::valueChanged), this,
 		      [this](int v){
 			  if ( sourcerows_.isEmpty() ) sourcerows_ += v;
@@ -419,17 +459,105 @@ bool uiGeoDevKitFomoDlg::isElastic() const
 }
 
 
+bool uiGeoDevKitFomoDlg::is3D() const
+{
+    return dimcombo_ && dimcombo_->currentIndex()==1;
+}
+
+
+void uiGeoDevKitFomoDlg::dimChanged()
+{
+    if ( !dimcombo_ ) return;
+    const bool d3 = is3D();
+    const int cur = dimcombo_->currentIndex();
+    if ( gridform_ )
+    {
+	gridform_->setRowVisible( ny_, d3 );
+	gridform_->setRowVisible( sy_, d3 );
+    }
+    if ( rcvform_ )
+	rcvform_->setRowVisible( ry_, d3 );
+    if ( boundary_ ) boundary_->setEnabled( !d3 );
+    if ( paintbtn_ ) paintbtn_->setVisible( !d3 );
+    if ( paint3dbtn_ ) paint3dbtn_->setVisible( d3 );
+    {
+	QSignalBlocker bc( compcombo_ );
+	compcombo_->clear();
+	if ( d3 )
+	    compcombo_->addItems( { QStringLiteral("Vz（垂直分量）"),
+				    QStringLiteral("Vx（水平分量 X）"),
+				    QStringLiteral("Vy（水平分量 Y）") } );
+	else
+	    compcombo_->addItems( { QStringLiteral("Vz（垂直分量）"),
+				    QStringLiteral("Vx（水平分量）") } );
+    }
+    if ( cur!=lastdim_ )
+    {
+	lastdim_ = cur;
+	QSignalBlocker b1(nx_), b2(ny_), b3(nz_), b4(dx_), b5(dt_), b6(nt_),
+		      b7(vlayer_), b8(sx_), b9(sy_), b10(sz_), b11(rx0_),
+		      b12(rx1_), b13(rxstep_), b14(ry_), b15(rz_), b16(nbc_),
+		      b17(fdorder_), b18(modelcombo_), b19(vscombo_);
+	if ( d3 )
+	{
+	    nx_->setValue(61); ny_->setValue(61); nz_->setValue(51);
+	    dx_->setValue(10); dt_->setValue(0.0008); nt_->setValue(400);
+	    vlayer_->setValue(18);
+	    sx_->setValue(30); sy_->setValue(30); sz_->setValue(15);
+	    rx0_->setValue(11); rx1_->setValue(49); rxstep_->setValue(2);
+	    ry_->setValue(30); rz_->setValue(15);
+	    nbc_->setValue(10); fdorder_->setValue(4);
+	}
+	else
+	{
+	    nx_->setValue(120); nz_->setValue(100);
+	    dx_->setValue(10); dt_->setValue(0.001); nt_->setValue(300);
+	    vlayer_->setValue(50);
+	    sx_->setValue(60); sz_->setValue(10);
+	    rx0_->setValue(1); rx1_->setValue(119); rxstep_->setValue(4);
+	    rz_->setValue(10);
+	    nbc_->setValue(20); fdorder_->setValue(4);
+	}
+	modelcombo_->setCurrentIndex(0);
+	vscombo_->setCurrentIndex(0);
+	sourcecols_ = QVector<int>{ sx_->value() };
+	sourcerows_ = QVector<int>{ sz_->value() };
+	sourceinlines_ = d3 ? QVector<int>{ sy_->value() } : QVector<int>{};
+    }
+    if ( vscombo_ ) vscombo_->setEnabled( isElastic() );
+    if ( compcombo_ ) compcombo_->setEnabled( isElastic() || d3 );
+    vsSourceChanged();
+    if ( freesurf_ ) freesurf_->setEnabled( !d3 );
+    vp_.clear(); vs_.clear(); rho_.clear();
+    seis_.clear(); seisvx_.clear(); seisvy_.clear(); seisvz_.clear();
+    nrec_ = 0; ntout_ = 0;
+    if ( scene_ ) scene_->clear();
+    if ( infolbl_ ) infolbl_->setText( QStringLiteral("尚未运行正演") );
+    modelChanged();
+    buildModel();
+    buildVSModel();
+    log( d3
+	? QStringLiteral("已切换到三维模式：Fomo acoustic3d / elastic3d，"
+			 "输入 Vp/Vs/密度三维模型，输出 Vx/Vy/Vz 三分量。")
+	: QStringLiteral("已切换到二维模式：Fomo acoustic2d / elastic2d。") );
+}
+
+
 void uiGeoDevKitFomoDlg::waveModeChanged()
 {
     const bool el = isElastic();
-    compcombo_->setEnabled( el );
+    const bool d3 = is3D();
+    compcombo_->setEnabled( el || d3 );
     vscombo_->setEnabled( el );
     vsSourceChanged();
     if ( el )
-	log( QStringLiteral("已切换为弹性波：Fomo.elastic2d，输出 Vx/Vz 双分量，"
-			    "Vs 由下方参数决定。") );
+	log( d3
+	    ? QStringLiteral("已切换为三维弹性波：Fomo.elastic3d，输出 Vx/Vy/Vz 三分量，Vs 由下方参数决定。")
+	    : QStringLiteral("已切换为弹性波：Fomo.elastic2d，输出 Vx/Vz 双分量，Vs 由下方参数决定。") );
     else
-	log( QStringLiteral("已切换为声波：Fomo.acoustic2d，输出压力记录。") );
+	log( d3
+	    ? QStringLiteral("已切换为三维声波：Fomo.acoustic3d，输出 Vx/Vy/Vz 三分量。")
+	    : QStringLiteral("已切换为声波：Fomo.acoustic2d，输出压力记录。") );
 }
 
 
@@ -459,12 +587,14 @@ void uiGeoDevKitFomoDlg::loadVSFile()
 void uiGeoDevKitFomoDlg::buildVSModel()
 {
     const int nx = nx_->value(), nz = nz_->value();
+    const int ny = is3D() ? ny_->value() : 1;
+    const size_t total = (size_t)nx*ny*nz;
     if ( !isElastic() )
     {
 	vs_.clear();
 	return;
     }
-    if ( (int)vs_.size()==nx*nz && vscombo_->currentIndex()==3 )
+    if ( vs_.size()==total && vscombo_->currentIndex()==3 )
 	return;  // 画图建模器已逐层给出 Vs
 
     const int src = vscombo_->currentIndex();
@@ -472,25 +602,23 @@ void uiGeoDevKitFomoDlg::buildVSModel()
     {
 	const QString fn = vsfile_->text();
 	QFile f( fn );
-	if ( fn.isEmpty() || !f.open(QIODevice::ReadOnly) )
-	{
-	    log( QStringLiteral("未选择有效的 vs.f32，暂用 Vp/Vs 比生成。") );
-	}
-	else
+	bool okfile = false;
+	if ( !fn.isEmpty() && f.open(QIODevice::ReadOnly) )
 	{
 	    const QByteArray d = f.readAll();
-	    if ( (size_t)d.size()>=(size_t)nx*nz*sizeof(float) )
+	    if ( (size_t)d.size()>=total*sizeof(float) )
 	    {
-		vs_.resize( (size_t)nx*nz );
-		std::memcpy( vs_.data(), d.constData(), nx*nz*sizeof(float) );
+		vs_.resize( total );
+		std::memcpy( vs_.data(), d.constData(), total*sizeof(float) );
 		for ( float& v : vs_ ) v = std::max( 1.f, v );
-		return;
+		okfile = true;
 	    }
-	    log( QStringLiteral("vs.f32 文件偏小，暂用 Vp/Vs 比生成。") );
 	}
+	if ( okfile ) return;
+	log( QStringLiteral("未找到有效的 vs.f32，暂用 Vp/Vs 比生成。") );
     }
 
-    vs_.resize( (size_t)nx*nz );
+    vs_.resize( total );
     if ( src==1 )
     {
 	const float c = (float)vsconst_->value();
@@ -509,7 +637,6 @@ void uiGeoDevKitFomoDlg::buildVSModel()
     }
 }
 
-
 void uiGeoDevKitFomoDlg::modelChanged()
 {
     const int m = modelcombo_->currentIndex();
@@ -519,7 +646,7 @@ void uiGeoDevKitFomoDlg::modelChanged()
     vbot_->setEnabled( layered );
     vlayer_->setEnabled( layered );
     modelfile_->setEnabled( custom );
-    freesurf_->setEnabled( !custom && !painted );
+    freesurf_->setEnabled( !custom && !painted && !is3D() );
 }
 
 
@@ -553,6 +680,7 @@ void uiGeoDevKitFomoDlg::openModelPainter()
 		nz_->setValue( nz );
 		dx_->setValue( dx );
 		sourcecols_ = scols;
+		sourceinlines_.clear();
 		sourcerows_ = srows;
 		if ( !scols.isEmpty() ) sx_->setValue( scols.value(0) );
 		if ( !srows.isEmpty() ) sz_->setValue( srows.value(0) );
@@ -577,27 +705,106 @@ void uiGeoDevKitFomoDlg::openModelPainter()
 }
 
 
+void uiGeoDevKitFomoDlg::openModelPainter3D()
+{
+    if ( !painter3d_ )
+    {
+	painter3d_ = new uiGeoDevKitVelModel3DDlg( this );
+	painter3d_->setAttribute( Qt::WA_DeleteOnClose );
+	QObject::connect( painter3d_, &QObject::destroyed,
+			  this, [this](){ painter3d_ = nullptr; } );
+	painter3d_->setApplyCallback(
+	    [this]( const std::vector<float>& vp, const std::vector<float>& vs,
+		    const std::vector<float>& rho,
+		    int nx, int ny, int nz, double dx,
+		    const QVector<int>& scols, const QVector<int>& sinls,
+		    const QVector<int>& srows )
+	    {
+		{
+		    QSignalBlocker b( dimcombo_ );
+		    dimcombo_->setCurrentIndex( 1 );
+		}
+		dimChanged();
+		{
+		    QSignalBlocker b1(nx_), b2(ny_), b3(nz_), b4(dx_);
+		    nx_->setValue( nx );
+		    ny_->setValue( ny );
+		    nz_->setValue( nz );
+		    dx_->setValue( dx );
+		}
+		vp_ = vp;
+		vs_ = vs;
+		rho_ = rho;
+		sourcecols_ = scols;
+		sourceinlines_ = sinls;
+		sourcerows_ = srows;
+		if ( !scols.isEmpty() )
+		{
+		    QSignalBlocker b( sx_ );
+		    sx_->setValue( scols.value(0) );
+		}
+		if ( !sinls.isEmpty() )
+		{
+		    QSignalBlocker b( sy_ );
+		    sy_->setValue( sinls.value(0) );
+		}
+		if ( !srows.isEmpty() )
+		{
+		    QSignalBlocker b( sz_ );
+		    sz_->setValue( srows.value(0) );
+		}
+		{
+		    QSignalBlocker b( vscombo_ );
+		    vscombo_->setCurrentIndex( 3 );
+		}
+		{
+		    QSignalBlocker b( modelcombo_ );
+		    modelcombo_->setCurrentIndex( 4 );
+		}
+		modelChanged();
+		buildModel();
+		buildVSModel();
+		log( QStringLiteral("已采用三维画图模型：%1×%2×%3，Vp %4–%5 m/s，震源 %6 个")
+		     .arg(nx).arg(ny).arg(nz)
+		     .arg(*std::min_element(vp.begin(),vp.end()),0,'f',0)
+		     .arg(*std::max_element(vp.begin(),vp.end()),0,'f',0)
+		     .arg(scols.size()) );
+	    } );
+    }
+    painter3d_->setGrid( nx_->value(), ny_->value(), nz_->value(),
+			 dx_->value(), dx_->value() );
+    painter3d_->show();
+    painter3d_->raise();
+    painter3d_->activateWindow();
+}
+
+
 void uiGeoDevKitFomoDlg::buildModel()
 {
+    const bool d3 = is3D();
     const int nx = nx_->value(), nz = nz_->value();
+    const int ny = d3 ? ny_->value() : 1;
+    const size_t total = (size_t)nx*ny*nz;
 
     const int m = modelcombo_->currentIndex();
     if ( m==4 )
     {
-	// 画图层状模型：vp_ / rho_ 已由画图对话框填入（含自定义密度与断层错断）。
+	// 画图模型：vp_ / vs_ / rho_ 已由画图对话框填入（含自定义密度与断层）。
 	// 注意：不能在这里重置 rho_，否则会冲掉用户自定义的每层密度。
-	if ( (int)vp_.size()!=nx*nz || (int)rho_.size()!=nx*nz )
+	if ( vp_.size()!=total || rho_.size()!=total )
 	{
-	    vp_.assign( (size_t)nx*nz, 2000.f );
-	    rho_.assign( (size_t)nx*nz, 2000.f );
-	    log( QStringLiteral("画图模型尺寸与当前网格不符，已用均匀模型占位。") );
+	    vp_.assign( total, 2000.f );
+	    rho_.assign( total, 2000.f );
+	    log( d3
+		? QStringLiteral("三维画图模型尺寸与当前网格不符，已用均匀模型占位。")
+		: QStringLiteral("画图模型尺寸与当前网格不符，已用均匀模型占位。") );
 	}
 	buildVSModel();
 	return;
     }
 
-    vp_.assign( (size_t)nx*nz, 2000.f );
-    rho_.assign( (size_t)nx*nz, 2000.f );
+    vp_.assign( total, 2000.f );
+    rho_.assign( total, 2000.f );
 
     if ( m==3 )
     {
@@ -605,14 +812,15 @@ void uiGeoDevKitFomoDlg::buildModel()
 	if ( fn.isEmpty() || !QFileInfo(fn).isFile() )
 	{
 	    log( QStringLiteral("未选择有效的自定义 f32 文件，使用默认均匀模型。") );
+	    buildVSModel();
 	    return;
 	}
 	QFile f( fn );
 	if ( f.open(QIODevice::ReadOnly) )
 	{
 	    const QByteArray d = f.readAll();
-	    if ( (size_t)d.size() >= (size_t)nx*nz*sizeof(float) )
-		std::memcpy( vp_.data(), d.constData(), nx*nz*sizeof(float) );
+	    if ( (size_t)d.size() >= total*sizeof(float) )
+		std::memcpy( vp_.data(), d.constData(), total*sizeof(float) );
 	    else
 		log( QStringLiteral("自定义模型文件偏小，使用默认均匀模型。") );
 	}
@@ -623,25 +831,28 @@ void uiGeoDevKitFomoDlg::buildModel()
     const float vtop = (float)vtop_->value();
     const float vbot = (float)vbot_->value();
     const int layer = std::max(1,std::min(nz-1,vlayer_->value()));
-    for ( int j=0; j<nz; j++ )
+    for ( int k=0; k<nz; k++ )
     {
 	float v;
-	if ( m==0 ) v = (j<layer) ? vtop : vbot;
+	if ( m==0 ) v = (k<layer) ? vtop : vbot;
 	else if ( m==1 ) v = vtop;
-	else v = vtop + (vbot-vtop)*(float)j/(float)std::max(1,nz-1);
-	for ( int i=0; i<nx; i++ )
-	{
-	    vp_[(size_t)j*nx+i] = v;
-	    rho_[(size_t)j*nx+i] = 1000.f + 0.32f*v;  // Gardner 近似
-	}
+	else v = vtop + (vbot-vtop)*(float)k/(float)std::max(1,nz-1);
+	const float rho = 1000.f + 0.32f*v;  // Gardner 近似
+	for ( int j=0; j<ny; j++ )
+	    for ( int i=0; i<nx; i++ )
+	    {
+		const size_t idx = ((size_t)k*ny + j)*nx + i;
+		vp_[idx] = v;
+		rho_[idx] = rho;
+	    }
     }
-    log( QStringLiteral("已生成 %1×%2 速度模型（%3，v=%4→%5 m/s）")
-	 .arg(nx).arg(nz)
+    log( QStringLiteral("已生成 %1%2 速度模型（%3，v=%4→%5 m/s）")
+	 .arg(d3 ? QStringLiteral("%1×%2×%3").arg(nx).arg(ny).arg(nz)
+		 : QStringLiteral("%1×%2").arg(nx).arg(nz))
 	 .arg(modelcombo_->currentText())
 	 .arg(vtop_->value()).arg(vbot_->value()) );
     buildVSModel();
 }
-
 
 void uiGeoDevKitFomoDlg::envCheck()
 {
@@ -683,10 +894,13 @@ void uiGeoDevKitFomoDlg::envCheck()
 void uiGeoDevKitFomoDlg::runForward()
 {
     if ( busy_ ) return;
+    const bool d3 = is3D();
     const int nx = nx_->value(), nz = nz_->value();
-    if ( (int)vp_.size()!=nx*nz ) buildModel();
-    if ( isElastic() && (int)vs_.size()!=nx*nz ) buildVSModel();
+    const int ny = d3 ? ny_->value() : 1;
+    const size_t total = (size_t)nx*ny*nz;
+    if ( vp_.size()!=total || rho_.size()!=total ) buildModel();
     const bool elastic = isElastic();
+    if ( elastic && vs_.size()!=total ) buildVSModel();
 
     GeoDevJuliaBridge br;
     br.setExecutable( juliaexe_->text().toLocal8Bit().constData() );
@@ -698,41 +912,94 @@ void uiGeoDevKitFomoDlg::runForward()
     runbtn_->setText( QStringLiteral("计算中…") );
     prog_->setValue( 5 );
     saveSettings();
-    log( QStringLiteral("启动 Fomo %1 正演：%2×%3, nt=%4, f0=%5 Hz, 震源 %6 个, GPU 计算")
-	 .arg(elastic?QStringLiteral("弹性波"):QStringLiteral("声波"))
-	 .arg(nx).arg(nz).arg(nt_->value()).arg(f0_->value())
-	 .arg(std::max(1,(int)sourcecols_.size())) );
 
     std::vector<int> scols( sourcecols_.begin(), sourcecols_.end() );
+    std::vector<int> sinls( sourceinlines_.begin(), sourceinlines_.end() );
     std::vector<int> srows( sourcerows_.begin(), sourcerows_.end() );
+    if ( scols.empty() ) scols.push_back( sx_->value() );
+    if ( srows.empty() ) srows.push_back( sz_->value() );
+    if ( d3 && sinls.empty() ) sinls.push_back( sy_->value() );
+
     BufferString rep, err;
     const GeoDevJuliaBridge::Progress progress =
 	[this](const char* line){ log( QString::fromUtf8(line) ); };
     bool ok = false;
-    if ( elastic )
+
+    if ( d3 )
     {
-	ok = br.forwardElastic(
-	    vp_.data(), vs_.data(), rho_.data(), nx, nz,
-	    (float)dx_->value(), (float)dt_->value(), nt_->value(),
-	    (float)f0_->value(), nbc_->value(), fdorder_->value(),
-	    boundary_->currentText().toLocal8Bit().constData(),
-	    freesurf_->isChecked(),
-	    scols, srows,
-	    rx0_->value(), rx1_->value(), rxstep_->value(), rz_->value(),
-	    seisvx_, seisvz_, rep, err, progress );
-	seis_ = compcombo_->currentIndex()==1 ? seisvx_ : seisvz_;
+	std::vector<int> rxs, rys, rzs;
+	const int r0 = rx0_->value(), r1 = rx1_->value();
+	const int rs = std::max( 1, rxstep_->value() );
+	for ( int r=r0; r<=r1; r+=rs )
+	{
+	    rxs.push_back( r );
+	    rys.push_back( ry_->value() );
+	    rzs.push_back( rz_->value() );
+	}
+	if ( rxs.empty() )
+	{
+	    rxs.push_back( std::max(1,r0) );
+	    rys.push_back( ry_->value() );
+	    rzs.push_back( rz_->value() );
+	}
+	log( QStringLiteral("启动 Fomo 三维%1正演：%2×%3×%4, nt=%5, f0=%6 Hz, 震源 %7 个, 接收 %8 道, GPU 计算")
+	     .arg(elastic?QStringLiteral("弹性波"):QStringLiteral("声波"))
+	     .arg(nx).arg(ny).arg(nz).arg(nt_->value()).arg(f0_->value())
+	     .arg(scols.size()).arg(rxs.size()) );
+	if ( elastic )
+	    ok = br.forwardElastic3D(
+		vp_.data(), vs_.data(), rho_.data(), nx, ny, nz,
+		(float)dx_->value(), (float)dt_->value(), nt_->value(),
+		(float)f0_->value(), nbc_->value(), fdorder_->value(),
+		scols, sinls, srows, rxs, rys, rzs,
+		seisvx_, seisvy_, seisvz_, rep, err, progress );
+	else
+	    ok = br.forward3D(
+		vp_.data(), rho_.data(), nx, ny, nz,
+		(float)dx_->value(), (float)dt_->value(), nt_->value(),
+		(float)f0_->value(), nbc_->value(), fdorder_->value(),
+		scols, sinls, srows, rxs, rys, rzs,
+		seisvx_, seisvy_, seisvz_, rep, err, progress );
+	if ( ok )
+	{
+	    const int ci = compcombo_->currentIndex();
+	    seis_ = ci==0 ? seisvz_ : (ci==1 ? seisvx_ : seisvy_);
+	    nrec_ = (int)rxs.size();
+	}
     }
     else
     {
-	ok = br.forward(
-	    vp_.data(), rho_.data(), nx, nz,
-	    (float)dx_->value(), (float)dt_->value(), nt_->value(),
-	    (float)f0_->value(), nbc_->value(), fdorder_->value(),
-	    boundary_->currentText().toLocal8Bit().constData(),
-	    freesurf_->isChecked(),
-	    scols, srows,
-	    rx0_->value(), rx1_->value(), rxstep_->value(), rz_->value(),
-	    seis_, rep, err, progress );
+	log( QStringLiteral("启动 Fomo %1 正演：%2×%3, nt=%4, f0=%5 Hz, 震源 %6 个, GPU 计算")
+	     .arg(elastic?QStringLiteral("弹性波"):QStringLiteral("声波"))
+	     .arg(nx).arg(nz).arg(nt_->value()).arg(f0_->value())
+	     .arg(std::max(1,(int)scols.size())) );
+	if ( elastic )
+	{
+	    ok = br.forwardElastic(
+		vp_.data(), vs_.data(), rho_.data(), nx, nz,
+		(float)dx_->value(), (float)dt_->value(), nt_->value(),
+		(float)f0_->value(), nbc_->value(), fdorder_->value(),
+		boundary_->currentText().toLocal8Bit().constData(),
+		freesurf_->isChecked(),
+		scols, srows,
+		rx0_->value(), rx1_->value(), rxstep_->value(), rz_->value(),
+		seisvx_, seisvz_, rep, err, progress );
+	    seis_ = compcombo_->currentIndex()==1 ? seisvx_ : seisvz_;
+	}
+	else
+	{
+	    ok = br.forward(
+		vp_.data(), rho_.data(), nx, nz,
+		(float)dx_->value(), (float)dt_->value(), nt_->value(),
+		(float)f0_->value(), nbc_->value(), fdorder_->value(),
+		boundary_->currentText().toLocal8Bit().constData(),
+		freesurf_->isChecked(),
+		scols, srows,
+		rx0_->value(), rx1_->value(), rxstep_->value(), rz_->value(),
+		seis_, rep, err, progress );
+	}
+	if ( ok )
+	    nrec_ = (rx1_->value()-rx0_->value())/std::max(1,rxstep_->value()) + 1;
     }
 
     busy_ = false;
@@ -751,7 +1018,6 @@ void uiGeoDevKitFomoDlg::runForward()
 	return;
     }
 
-    nrec_ = (rx1_->value()-rx0_->value())/std::max(1,rxstep_->value()) + 1;
     ntout_ = nt_->value();
     log( QStringLiteral("正演完成：%1 道 × %2 采样")
 	 .arg(nrec_).arg(ntout_) );
@@ -763,30 +1029,38 @@ void uiGeoDevKitFomoDlg::runForward()
     renderSeis();
 }
 
-
 void uiGeoDevKitFomoDlg::renderSeis()
 {
-    if ( isElastic() && !seisvx_.empty() && !seisvz_.empty() )
+    if ( is3D() && !seisvx_.empty() && !seisvy_.empty() && !seisvz_.empty() )
+    {
+	const int ci = compcombo_->currentIndex();
+	seis_ = ci==0 ? seisvz_ : (ci==1 ? seisvx_ : seisvy_);
+    }
+    else if ( isElastic() && !seisvx_.empty() && !seisvz_.empty() )
 	seis_ = compcombo_->currentIndex()==1 ? seisvx_ : seisvz_;
     if ( seis_.empty() || nrec_<1 || ntout_<1 ) return;
 
-    // 抽样估计 2%/98% 分位，避免对大数组全排序
-    std::vector<float> s;
-    const size_t step = std::max<size_t>( 1, seis_.size()/200000 );
-    for ( size_t i=0; i<seis_.size(); i+=step ) s.push_back( seis_[i] );
-    std::sort( s.begin(), s.end() );
-    const float lo = s.empty()?0.f:s[(size_t)(0.02*(s.size()-1))];
-    const float hi = s.empty()?1.f:s[(size_t)(0.98*(s.size()-1))];
-    const float scale = hi>lo ? 255.f/(hi-lo) : 0.f;
-
-    QImage img( nrec_, ntout_, QImage::Format_Grayscale8 );
+    // 逐道归一化：三维几何扩散使远道振幅比近道小几个数量级，
+    // 用全记录统一标定会导致只有近源道可见。
+    std::vector<float> gains( nrec_, 0.f );
+    for ( int r=0; r<nrec_; r++ )
+    {
+	float mx = 0.f;
+	for ( int t=0; t<ntout_; t++ )
+	    mx = std::max( mx, std::fabs(seis_[(size_t)r*ntout_ + t]) );
+	gains[r] = mx>0.f ? 1.f/mx : 0.f;
+    }
+    const int xscale = 4;
+    QImage img( nrec_*xscale, ntout_, QImage::Format_Grayscale8 );
     for ( int t=0; t<ntout_; t++ )
     {
 	unsigned char* ln = img.scanLine( t );
 	for ( int r=0; r<nrec_; r++ )
 	{
-	    const float v = (seis_[(size_t)r*ntout_ + t] - lo)*scale;
-	    ln[r] = v<0.f?0:(v>255.f?255:(unsigned char)v);
+	    const float v = 0.5f + 0.5f*seis_[(size_t)r*ntout_ + t]*gains[r];
+	    const unsigned char g =
+		(unsigned char)(255.f*(v<0.f?0.f:(v>1.f?1.f:v)));
+	    for ( int k=0; k<xscale; k++ ) ln[r*xscale+k] = g;
 	}
     }
     scene_->clear();
