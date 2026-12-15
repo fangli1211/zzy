@@ -48,6 +48,7 @@ ________________________________________________________________________
 #include "uigeodevkitlelmodel3d.h"
 #include "uigeodevkitfwi.h"
 #include "uigeodevkitinv.h"
+#include "geodevkitinv.h"
 
 #include "callback.h"
 #include "commondefs.h"
@@ -69,6 +70,8 @@ ________________________________________________________________________
 #include "oddirs.h"
 #include "bufstringset.h"
 #include <QByteArray>
+#include <QDir>
+#include <QFile>
 #include <QTimer>
 #include "survgeom.h"
 #include "posgeomid.h"
@@ -496,6 +499,32 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( qgetenv("OD_GEODEVKIT_INV")=="1" )
 	QTimer::singleShot( 2800, [](){
 	    uiGeoDevKitInvDlg::showDlg(); } );
+
+    // 外部数据快速入库（验收用）：OD_GEODEVKIT_JASON_IMPORT=<dir>。
+    const QByteArray jimp = qgetenv("OD_GEODEVKIT_JASON_IMPORT");
+    if ( !jimp.isEmpty() )
+	QTimer::singleShot( 3000, [jimp](){
+	    const QString dir = QString::fromLocal8Bit( jimp );
+	    QString rep, rep1, rep2;
+	    QString cubenm = QStringLiteral("NorthSea_Seismic");
+	    const QByteArray cubeenv = qgetenv("OD_GEODEVKIT_JASON_CUBE");
+	    if ( !cubeenv.isEmpty() )
+		cubenm = QString::fromLocal8Bit( cubeenv.constData() );
+	    const bool ok1 = GeoDevInv::importJasonSeismic(
+		dir, cubenm, rep1 );
+	    const bool ok2 = GeoDevInv::importJasonWells( dir, rep2 );
+	    rep = QStringLiteral("=== GeoDevInv Jason import ===\n");
+	    rep += QStringLiteral("seismic: %1\n").arg( ok1 ? "OK" : "FAIL" )
+		   + rep1 + "\n";
+	    rep += QStringLiteral("wells: %1\n").arg( ok2 ? "OK" : "FAIL" )
+		   + rep2 + "\n";
+	    QFile f( QDir(dir).filePath(QStringLiteral("jason_import_report.txt")) );
+	    if ( f.open(QIODevice::WriteOnly) )
+	    {
+		f.write( rep.toUtf8() );
+		f.close();
+	    }
+	} );
 
     return nullptr; // nullptr 表示加载成功
 }

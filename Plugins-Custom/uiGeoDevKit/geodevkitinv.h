@@ -171,6 +171,12 @@ bool	loadWaveletFile( const QString& fn, float grid_dt,
 			 std::vector<float>& wavelet, int& shift,
 			 QString& report );
 
+/*! 外部数据快速导入（Jason North Sea 实例验收用）：把已解译/已转为
+    float32 的地震道集与井轨迹/时深/测井写入当前工区（CBVS + Well）。 */
+bool	importJasonSeismic( const QString& dir, const QString& cubename,
+			    QString& report );
+bool	importJasonWells( const QString& dir, QString& report );
+
 /*! ④ 写入当前工区（时间域 CBVS）。data 为 [ntr*nz]，道序 inline 外层、
     crossline 内层，每道 z 连续。返回新条目的 MultiID 字符串。 */
 bool	writeVolume( const QString& name, const Grid3D& grid,

@@ -45,6 +45,7 @@ ________________________________________________________________________
 #include "seiswrite.h"
 #include "seistrc.h"
 #include "survinfo.h"
+#include "transl.h"
 #include "trckeyzsampling.h"
 #include "uiseissel.h"
 #include "uistring.h"
@@ -56,6 +57,8 @@ ________________________________________________________________________
 #include "welllogset.h"
 #include "wellman.h"
 #include "welltrack.h"
+#include "welltransl.h"
+#include "wellwriter.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -2880,5 +2883,277 @@ bool GeoDevInv::writeF32( const QString& fn, const std::vector<float>& data,
 	}
     }
     f.close();
+    return true;
+}
+
+
+/*---------------- 外部数据快速导入（Jason 实例验收） -------------------*/
+
+namespace
+{
+
+struct JasonTrackPt
+{ double md = 0, x = 0, y = 0, z = 0; };
+
+struct JasonWellTxt
+{
+    QString name;
+    double x = 0, y = 0, td = 0;
+    std::vector<JasonTrackPt> track;
+    std::vector<std::pair<float,float>> d2t;
+    std::vector<std::pair<QString,std::vector<std::pair<float,float>>>> logs;
+};
+
+static bool readJasonWellTxt( const QString& fn, JasonWellTxt& out )
+{
+    out = JasonWellTxt();
+    QFile f( fn );
+    if ( !f.open(QIODevice::ReadOnly) )
+	return false;
+    const QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+    f.close();
+    enum { Hdr, Trk, D2T, Log } mode = Hdr;
+    for ( const QString& rawline : lines )
+    {
+	const QString line = rawline.trimmed();
+	if ( line.isEmpty() )
+	    continue;
+	if ( line.startsWith("NAME ") )
+	{ out.name = line.mid(5).trimmed(); continue; }
+	if ( line.startsWith("X ") )
+	{ out.x = line.mid(2).toDouble(); continue; }
+	if ( line.startsWith("Y ") )
+	{ out.y = line.mid(2).toDouble(); continue; }
+	if ( line.startsWith("TD ") )
+	{ out.td = line.mid(3).toDouble(); continue; }
+	if ( line=="TRACK" ) { mode = Trk; continue; }
+	if ( line=="D2T" ) { mode = D2T; continue; }
+	if ( line.startsWith("LOG ") )
+	{
+	    out.logs.emplace_back( line.mid(4).trimmed(),
+				   std::vector<std::pair<float,float>>() );
+	    mode = Log;
+	    continue;
+	}
+	const QStringList tk = line.split( QRegularExpression("\\s+"),
+					   Qt::SkipEmptyParts );
+	if ( mode==Trk && tk.size()>=4 )
+	{
+	    JasonTrackPt pt;
+	    pt.md = tk[0].toDouble(); pt.x = tk[1].toDouble();
+	    pt.y = tk[2].toDouble(); pt.z = tk[3].toDouble();
+	    out.track.push_back( pt );
+	}
+	else if ( mode==D2T && tk.size()>=2 )
+	    out.d2t.push_back( { (float)tk[0].toDouble(),
+				 (float)tk[1].toDouble() } );
+	else if ( mode==Log && tk.size()>=2 && !out.logs.empty() )
+	    out.logs.back().second.push_back( { (float)tk[0].toDouble(),
+					       (float)tk[1].toDouble() } );
+    }
+    return !out.name.isEmpty() && !out.track.empty() &&
+	   !out.d2t.empty() && !out.logs.empty();
+}
+
+} // anonymous namespace
+
+
+bool GeoDevInv::importJasonSeismic( const QString& dir, const QString& cubename,
+				    QString& report )
+{
+    report.clear();
+    const QString rawfn = QDir(dir).filePath( QStringLiteral("seis.f32") );
+    const QString metafn = QDir(dir).filePath( QStringLiteral("seis_meta.json") );
+    QFile mf( metafn );
+    if ( !mf.open(QIODevice::ReadOnly) )
+    {
+	report = QStringLiteral("无法读取元数据 %1").arg( metafn );
+	return false;
+    }
+    const QString js = QString::fromUtf8( mf.readAll() );
+    mf.close();
+    auto intv = [&js]( const char* key, int defv ) -> int
+    {
+	const QRegularExpression re( QStringLiteral("\"%1\"\\s*:\\s*(-?\\d+)")
+				     .arg(QString::fromLatin1(key)) );
+	const auto m = re.match( js );
+	return m.hasMatch() ? m.captured(1).toInt() : defv;
+    };
+    auto dblv = [&js]( const char* key, double defv ) -> double
+    {
+	const QRegularExpression re( QStringLiteral("\"%1\"\\s*:\\s*(-?[0-9.eE+]+)")
+				     .arg(QString::fromLatin1(key)) );
+	const auto m = re.match( js );
+	return m.hasMatch() ? m.captured(1).toDouble() : defv;
+    };
+    Grid3D grid;
+    grid.nz = intv( "ns", 501 );
+    grid.t0 = (float)dblv( "t0", 1.2 );
+    grid.dt = (float)dblv( "dt", 0.004 );
+    const int ninl = intv( "ninl", 220 );
+    const int ncrl = intv( "ncrl", 370 );
+    grid.inl0 = intv( "inl0", 1 );
+    grid.crl0 = intv( "crl0", 1 );
+    grid.inlstep = 1;
+    grid.crlstep = 1;
+    grid.inl1 = grid.inl0 + (ninl-1);
+    grid.crl1 = grid.crl0 + (ncrl-1);
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<1 )
+    {
+	report = QStringLiteral("元数据网格无效");
+	return false;
+    }
+
+    QFile rf( rawfn );
+    if ( !rf.open(QIODevice::ReadOnly) )
+    {
+	report = QStringLiteral("无法读取地震数据 %1").arg( rawfn );
+	return false;
+    }
+    const qint64 need = (qint64)grid.total()*sizeof(float);
+    if ( rf.size()!=need )
+    {
+	report = QStringLiteral("seis.f32 大小 %1 与网格所需 %2 字节不一致")
+			.arg( rf.size() ).arg( need );
+	return false;
+    }
+    std::vector<float> data( grid.total() );
+    if ( rf.read( (char*)data.data(), need )!=need )
+    {
+	report = QStringLiteral("seis.f32 读取不完整");
+	return false;
+    }
+    rf.close();
+
+    QString key, err;
+    if ( !writeVolume( cubename, grid, data,
+		       "Imported seismic (SEG-Y -> CBVS via GeoDevKit)",
+		       key, err ) )
+    {
+	report = QStringLiteral("写入 CBVS 失败：%1").arg( err );
+	return false;
+    }
+    double sum2 = 0., mx = 0.;
+    size_t nfin = 0;
+    for ( float v : data )
+    {
+	if ( std::isfinite(v) )
+	{
+	    sum2 += (double)v*v;
+	    mx = std::max( mx, (double)std::fabs(v) );
+	    nfin++;
+	}
+    }
+    report += QStringLiteral("  地震体：%1（%2）\n")
+		.arg( cubename ).arg( key );
+    report += QStringLiteral("  几何：%1 道 × %2 样点，inline %3～%4，crossline %5～%6\n")
+		.arg( grid.ntr() ).arg( grid.nz )
+		.arg( grid.inl0 ).arg( grid.inl1 )
+		.arg( grid.crl0 ).arg( grid.crl1 );
+    report += QStringLiteral("  时间：%1～%2 s，dt %3 s；RMS %4，峰值 %5；有效样点 %6/%7\n")
+		.arg( grid.t0, 0, 'f', 3 )
+		.arg( grid.t0 + (grid.nz-1)*grid.dt, 0, 'f', 3 )
+		.arg( grid.dt, 0, 'f', 3 )
+		.arg( nfin ? std::sqrt(sum2/(double)nfin) : 0.0, 0, 'f', 2 )
+		.arg( mx, 0, 'f', 1 ).arg( nfin ).arg( data.size() );
+    return true;
+}
+
+
+bool GeoDevInv::importJasonWells( const QString& dir, QString& report )
+{
+    report.clear();
+    const QDir d( dir );
+    const QStringList files = d.entryList( QStringList() << "well_*.txt",
+					   QDir::Files, QDir::Name );
+    if ( files.isEmpty() )
+    {
+	report = QStringLiteral("目录 %1 下没有 well_*.txt").arg( dir );
+	return false;
+    }
+    int nok = 0;
+    for ( const QString& fnm : files )
+    {
+	const QString full = d.filePath( fnm );
+	JasonWellTxt w;
+	if ( !readJasonWellTxt( full, w ) )
+	{
+	    report += QStringLiteral("  %1：解析失败或内容不完整\n").arg( fnm );
+	    continue;
+	}
+	const QByteArray nm8 = w.name.toUtf8();
+	if ( PtrMan<IOObj> existing = Well::findIOObj( nm8.constData(), nullptr ) )
+	{
+	    nok++;
+	    report += QStringLiteral("  井 %1：已存在，跳过\n").arg( w.name );
+	    continue;
+	}
+	RefMan<Well::Data> wd = new Well::Data( nm8.constData() );
+	wd->info().uwid_ = nm8.constData();
+	wd->info().surfacecoord_ = Coord( w.x, w.y );
+	wd->info().replvel_ = 2000.f;
+	for ( const auto& pt : w.track )
+	    wd->track().addPoint( Coord3(pt.x,pt.y,pt.z), (float)pt.md );
+
+	auto* dm = new Well::D2TModel;
+	for ( const auto& p : w.d2t )
+	    dm->add( p.first, p.second );
+	if ( !wd->setD2TModel( dm ) )
+	{
+	    report += QStringLiteral("  %1：设置时深模型失败\n").arg( w.name );
+	    continue;
+	}
+	for ( const auto& lp : w.logs )
+	{
+	    const QByteArray ln8 = lp.first.toUtf8();
+	    auto* lg = new Well::Log( ln8.constData() );
+	    lg->setMnemonicLabel( ln8.constData() );
+	    for ( const auto& s : lp.second )
+		lg->addValue( s.first, s.second );
+	    wd->logs().add( lg );
+	}
+
+	PtrMan<CtxtIOObj> ctio = mMkCtxtIOObj( Well );
+	ctio->setName( nm8.constData() );
+	ctio->fillObj();
+	if ( !ctio->ioobj_ )
+	{
+	    report += QStringLiteral("  %1：无法创建井数据库条目\n").arg( w.name );
+	    continue;
+	}
+	IOObj* rawobj = ctio->ioobj_;
+	ctio->ioobj_ = nullptr;
+	PtrMan<IOObj> ioobj( rawobj );
+
+	Well::Writer ww( *ioobj, *wd );
+	const bool wrote = ww.put();
+	IOM().commitChanges( *ioobj );
+	if ( !wrote )
+	{
+	    report += QStringLiteral("  %1：写井失败 %2\n")
+		.arg( w.name )
+		.arg( QString::fromLocal8Bit( ww.errMsg().getString().buf() ) );
+	    continue;
+	}
+	nok++;
+	report += QStringLiteral("  井 %1：坐标 (%2, %3)，轨迹 %4 点，时深 %5 点，"
+				 "曲线 %6 条（")
+		.arg( w.name )
+		.arg( w.x, 0, 'f', 2 ).arg( w.y, 0, 'f', 2 )
+		.arg( w.track.size() ).arg( w.d2t.size() ).arg( w.logs.size() );
+	for ( size_t i=0; i<w.logs.size(); i++ )
+	    report += QStringLiteral("%1%2(%3 点)")
+		.arg( i ? ", " : "" ).arg( w.logs[i].first )
+		.arg( w.logs[i].second.size() );
+	report += QStringLiteral(")；%1\n")
+		.arg( QString::fromLatin1( ioobj->key().toString().buf() ) );
+    }
+    if ( nok<1 )
+    {
+	report = QStringLiteral("没有成功导入任何井\n") + report;
+	return false;
+    }
+    report = QStringLiteral("成功导入 %1 / %2 口井：\n").arg( nok ).arg( files.size() )
+	     + report;
     return true;
 }
