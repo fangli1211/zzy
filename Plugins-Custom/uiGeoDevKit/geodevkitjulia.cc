@@ -311,16 +311,57 @@ static bool readF32( const QString& fn,std::vector<float>& d,size_t expect,
 bool GeoDevJuliaBridge::forward( const float* vp,const float* rho,
 	int nx,int nz,float dh,float dt,int nt,float f0,int nbc,int fdorder,
 	const char* boundary,bool freesurface,
-	int sx,int sz,int rx0,int rx1,int rxstep,int rz,
+	const std::vector<int>& sxs,const std::vector<int>& szs,
+	int rx0,int rx1,int rxstep,int rz,
 	std::vector<float>& seis,BufferString& report,BufferString& err,
 	const Progress& prog )
 {
     seis.clear();
+    return run( false,vp,nullptr,rho,nx,nz,dh,dt,nt,f0,nbc,fdorder,
+		boundary,freesurface,sxs,szs,rx0,rx1,rxstep,rz,
+		&seis,nullptr,nullptr,report,err,prog );
+}
+
+
+bool GeoDevJuliaBridge::forwardElastic( const float* vp,const float* vs,
+	const float* rho,int nx,int nz,float dh,float dt,int nt,float f0,
+	int nbc,int fdorder,const char* boundary,bool freesurface,
+	const std::vector<int>& sxs,const std::vector<int>& szs,
+	int rx0,int rx1,int rxstep,int rz,
+	std::vector<float>& seisvx,std::vector<float>& seisvz,
+	BufferString& report,BufferString& err,const Progress& prog )
+{
+    seisvx.clear(); seisvz.clear();
+    return run( true,vp,vs,rho,nx,nz,dh,dt,nt,f0,nbc,fdorder,
+		boundary,freesurface,sxs,szs,rx0,rx1,rxstep,rz,
+		nullptr,&seisvx,&seisvz,report,err,prog );
+}
+
+
+bool GeoDevJuliaBridge::run( bool elastic,const float* vp,const float* vs,
+	const float* rho,int nx,int nz,float dh,float dt,int nt,float f0,
+	int nbc,int fdorder,const char* boundary,bool freesurface,
+	const std::vector<int>& sxs,const std::vector<int>& szs,
+	int rx0,int rx1,int rxstep,int rz,
+	std::vector<float>* seis,std::vector<float>* seisvx,
+	std::vector<float>* seisvz,BufferString& report,BufferString& err,
+	const Progress& prog )
+{
     report.setEmpty();
     if ( !prepare(err) ) return false;
-    if ( nx<=0 || nz<=0 || nt<=0 )
+    if ( nx<=0 || nz<=0 || nt<=0 || !vp || !rho )
     {
-	setErr( err, QStringLiteral("网格尺寸无效（nx/nz/nt 必须为正）。") );
+	setErr( err, QStringLiteral("网格尺寸或模型数组无效。") );
+	return false;
+    }
+    if ( elastic && (!vs || !seisvx || !seisvz) )
+    {
+	setErr( err, QStringLiteral("弹性波模式缺少 Vs 模型或双分量输出。") );
+	return false;
+    }
+    if ( !elastic && !seis )
+    {
+	setErr( err, QStringLiteral("声波模式缺少炮记录输出。") );
 	return false;
     }
     if ( rx1<rx0 || rxstep<1 )
@@ -328,35 +369,64 @@ bool GeoDevJuliaBridge::forward( const float* vp,const float* rho,
 	setErr( err, QStringLiteral("接收器范围无效。") );
 	return false;
     }
+    if ( sxs.size()!=szs.size() )
+    {
+	setErr( err, QStringLiteral("震源 sx/sz 数量不一致。") );
+	return false;
+    }
+
+    QStringList sxparts, szparts;
+    if ( sxs.empty() )
+    {
+	sxparts << QString::number( nx/2 + 1 );
+	szparts << QString::number( 11 );
+    }
+    else
+    {
+	for ( size_t i=0; i<sxs.size(); i++ )
+	{
+	    // Fomo.jl 使用 Julia 1 基索引；调用方传入的 sx/sz 已是 1 基。
+	    sxparts << QString::number( std::clamp(sxs[i],1,nx) );
+	    szparts << QString::number( std::clamp(szs[i],1,nz) );
+	}
+    }
 
     const int nrec = (rx1-rx0)/rxstep + 1;
     const QString dir = makeWorkDir();
     workdir_ = dir.toLocal8Bit().constData();
     const QString vpf = dir + QStringLiteral("/vp.f32");
+    const QString vsf = dir + QStringLiteral("/vs.f32");
     const QString rhof = dir + QStringLiteral("/rho.f32");
     const QString pf = dir + QStringLiteral("/params.txt");
     const QString outf = dir + QStringLiteral("/seis.f32");
+    const QString outvxf = dir + QStringLiteral("/seis_vx.f32");
+    const QString outvzf = dir + QStringLiteral("/seis_vz.f32");
     const QString repf = dir + QStringLiteral("/report.txt");
 
     QString why;
     if ( !writeF32(vpf,vp,(size_t)nx*nz,why) ||
-	 !writeF32(rhof,rho,(size_t)nx*nz,why) )
+	 !writeF32(rhof,rho,(size_t)nx*nz,why) ||
+	 (elastic && !writeF32(vsf,vs,(size_t)nx*nz,why)) )
     {
 	setErr( err, QStringLiteral("写入速度/密度临时文件失败：%1").arg(why) );
 	return false;
     }
 
     const QString params = QStringLiteral(
-	"nx=%1\nnz=%2\ndh=%3\ndt=%4\nnt=%5\nf0=%6\n"
-	"nbc=%7\nfd_order=%8\nboundary=%9\nfree_surface=%10\n"
-	"sx=%11\nsz=%12\nrx0=%13\nrx1=%14\nrxstep=%15\nrz=%16\n" )
+	"mode=%1\nnx=%2\nnz=%3\ndh=%4\ndt=%5\nnt=%6\nf0=%7\n"
+	"nbc=%8\nfd_order=%9\nboundary=%10\nfree_surface=%11\n"
+	"sx=[%12]\nsz=[%13]\nnsrc=%14\nrx0=%15\nrx1=%16\nrxstep=%17\nrz=%18\n" )
+	.arg(elastic ? QStringLiteral("elastic") : QStringLiteral("acoustic"))
 	.arg(nx).arg(nz)
 	.arg(dh,0,'g',8).arg(dt,0,'g',10)
 	.arg(nt).arg(f0,0,'g',8)
 	.arg(nbc).arg(fdorder)
 	.arg(QString::fromLatin1(boundary ? boundary : "habc"))
 	.arg(freesurface ? 1 : 0)
-	.arg(sx).arg(sz).arg(rx0).arg(rx1).arg(rxstep).arg(rz);
+	.arg(sxparts.join(QStringLiteral(",")))
+	.arg(szparts.join(QStringLiteral(",")))
+	.arg(sxparts.size())
+	.arg(rx0).arg(rx1).arg(rxstep).arg(rz);
     const QByteArray paramsbytes = params.toLocal8Bit();
     QFile pfile( pf );
     if ( !pfile.open(QIODevice::WriteOnly) ||
@@ -387,7 +457,16 @@ bool GeoDevJuliaBridge::forward( const float* vp,const float* rho,
 	return false;
     }
 
-    if ( !readF32(outf,seis,(size_t)nrec*nt,why) )
+    if ( elastic )
+    {
+	if ( !readF32(outvxf,*seisvx,(size_t)nrec*nt,why) ||
+	     !readF32(outvzf,*seisvz,(size_t)nrec*nt,why) )
+	{
+	    setErr( err, QStringLiteral("Fomo 弹性波双分量记录无效：%1").arg(why) );
+	    return false;
+	}
+    }
+    else if ( !readF32(outf,*seis,(size_t)nrec*nt,why) )
     {
 	setErr( err, QStringLiteral("Fomo 炮记录无效：%1").arg(why) );
 	return false;

@@ -6,8 +6,8 @@ ________________________________________________________________________
  层状速度模型“画图建模”对话框（OpendTect 原生 Qt）。
 
  用户在画布上选层、逐列拖动画层界面（可阶梯），编辑每层速度/密度，
- 增删断层并调整断距（错断距离），撤销/重做，导出 vp/rho f32 与 PNG，
- 或一键应用到 Fomo 正演。
+ 增删倾斜断层并调整断距/倾角，定义震源位置与等间距排布，撤销/重做，
+ 导出 vp/rho f32、Fomo sx/sz 与 PNG，或一键应用到 Fomo 正演。
 ________________________________________________________________________
 -*/
 
@@ -46,7 +46,9 @@ public:
     void		setApplyCallback(
 			std::function<void(const std::vector<float>&,
 					   const std::vector<float>&,
-					   int,int,double)> cb );
+					   const std::vector<float>&,
+					   int,int,double,
+					   const QVector<int>&,const QVector<int>&)> cb );
 
 private:
     void		buildUI();
@@ -54,11 +56,14 @@ private:
     void		refreshLayers();
     void		refreshFaults();
     void		refreshFaultsLabelOnly();
+    void		refreshSources();
     void		refreshInfo();
     void		onLayerSelected();
     void		onVelocityChanged();
+    void		onShearChanged();
     void		onDensityChanged();
     void		recalcDensity();
+    void		recalcShear();
     void		addLayer();
     void		removeLayer();
     void		moveLayer( int dir );
@@ -68,6 +73,12 @@ private:
     void		removeFault();
     void		onFaultSelected();
     void		onFaultChanged();
+    void		onSourceSelected();
+    void		onSourceChanged();
+    void		addSource();
+    void		removeSource();
+    void		makeSourceArray();
+    void		exportSources();
     void		undo();
     void		redo();
     void		resetExample();
@@ -80,23 +91,32 @@ private:
     QWidget*		canvas_		= nullptr;
     QListWidget*	layers_		= nullptr;
     QListWidget*	faults_		= nullptr;
+    QListWidget*	sources_	= nullptr;
     QSpinBox*		nxsp_		= nullptr;
     QSpinBox*		nzsp_		= nullptr;
     QDoubleSpinBox*	dxsp_		= nullptr;
     QDoubleSpinBox*	dzsp_		= nullptr;
     QDoubleSpinBox*	velsp_		= nullptr;
+    QDoubleSpinBox*	vsp_		= nullptr;
     QDoubleSpinBox*	rhosp_		= nullptr;
     QSpinBox*		flatsp_		= nullptr;
     QSpinBox*		nlaysp_		= nullptr;
     QSpinBox*		faultcolsp_	= nullptr;
     QDoubleSpinBox*	faultthrowsp_	= nullptr;
+    QDoubleSpinBox*	faultdipsp_	= nullptr;
     QCheckBox*		faultmode_	= nullptr;
+    QSpinBox*		sourcecolsp_	= nullptr;
+    QSpinBox*		sourcerowsp_	= nullptr;
+    QSpinBox*		nsrcsp_		= nullptr;
+    QSpinBox*		srcstartsp_	= nullptr;
+    QSpinBox*		srcendsp_	= nullptr;
     QLabel*		infolbl_	= nullptr;
     QPlainTextEdit*	logfld_		= nullptr;
     QPushButton*	applybtn_	= nullptr;
 
     std::function<void(const std::vector<float>&,const std::vector<float>&,
-		       int,int,double)> applycb_;
+		       const std::vector<float>&,int,int,double,
+		       const QVector<int>&,const QVector<int>&)> applycb_;
 
     friend class	VelCanvas;
 };

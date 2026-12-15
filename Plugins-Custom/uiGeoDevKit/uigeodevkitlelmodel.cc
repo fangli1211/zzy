@@ -4,8 +4,8 @@ ________________________________________________________________________
  层状速度模型“画图建模”对话框 —— 实现。
 
  画布左/上留坐标轴，右侧是速度色标；鼠标按下后在选中的层界面上
- 逐列写入深度（行号），拖动即可画出阶梯状界面。断层以竖线显示，
- 拖动断层线的箭头即可改断距（错断距离），界面按断块整体平移。
+ 逐列写入深度（行号），拖动即可画出阶梯状界面。断层按倾角绘制为
+ 斜线，拖动断层线可改位置/断距；顶部三角仅表示 Fomo 震源。
 ________________________________________________________________________
 -*/
 
@@ -40,6 +40,7 @@ ________________________________________________________________________
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStringList>
 #include <QTextStream>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -115,17 +116,14 @@ protected:
 	    p.drawLine( QLineF(plot.left(),y,plot.right(),y) );
 	}
 
-	// 层界面折线（用 boundaryRow，已叠加断层断距）
+	// 层界面折线（boundaryRow 已按倾斜断面叠加断距）
 	const int nl = m->layers_.size();
-	const QVector<float> off = m->columnOffsets();
 	for ( int k=0; k<nl-1; k++ )
 	{
 	    QPolygonF poly;
 	    for ( int i=0; i<m->nx_; i++ )
 	    {
-		const float br = k<m->layers_.size() && i<off.size()
-		    ? m->layers_[k].bottom_.value(i,(float)m->nz_)+off[i]
-		    : (float)m->nz_;
+		const float br = m->boundaryRow( k, i );
 		poly << QPointF( plot.left()+(i+0.5)*cw,
 				 plot.top()+std::clamp((double)br,0.0,(double)m->nz_)*ch );
 	    }
@@ -135,45 +133,57 @@ protected:
 	    p.drawPolyline( poly );
 	}
 
-	// 断层线：竖虚线 + 顶部箭头手柄 + 断距标注
+	// 断层：按倾角绘制斜虚线；顶部三角形留给震源使用
 	QFontMetrics fm( font() );
 	for ( int fi=0; fi<m->faults_.size(); fi++ )
 	{
 	    const Fault& f = m->faults_[fi];
-	    const double x = plot.left()+std::clamp((double)f.col_,0.0,(double)m->nx_)*cw;
+	    if ( !f.enabled_ ) continue;
+	    QPolygonF line;
+	    for ( int j=0; j<=m->nz_; j+=std::max(1,m->nz_/40) )
+	    {
+		const double x = plot.left()+
+			std::clamp((double)m->faultPlaneCol(fi,(float)j),0.0,(double)m->nx_)*cw;
+		line << QPointF( x, plot.top()+j*ch );
+	    }
 	    const bool sel = (fi==dlg_->faults_->currentRow());
 	    const QColor fc = sel ? QColor(0xff,0xd1,0x40) : QColor(0xe0,0x8a,0x30);
-	    p.setPen( QPen(fc, sel?2.0:1.3, Qt::DashLine) );
-	    p.drawLine( QLineF(x, plot.top()-8, x, plot.bottom()) );
-	    // 顶部三角手柄（提示可拖动）
-	    p.setBrush( QBrush(fc) );
-	    QPolygonF tri;
-	    tri << QPointF(x,plot.top()-9) << QPointF(x-5,plot.top()-18)
-		<< QPointF(x+5,plot.top()-18);
-	    p.setPen( Qt::NoPen );
-	    p.drawPolygon( tri );
-	    p.setBrush( Qt::NoBrush );
-	    // 断距标注
-	    const QString lbl = QStringLiteral("F%1 %2%3行")
+	    p.setPen( QPen(fc, sel?2.2:1.4, Qt::DashLine) );
+	    p.drawPolyline( line );
+	    // 选中断层在线段上加一个小方块手柄（不是顶部三角）
+	    if ( sel )
+	    {
+		const double hx = line.value(0).x();
+		p.setBrush( QBrush(fc) );
+		p.setPen( Qt::NoPen );
+		p.drawRect( QRectF(hx-4,plot.top()+ch*2,8,8) );
+		p.setBrush( Qt::NoBrush );
+	    }
+	    // 断距标注（含倾角）
+	    const QString lbl = QStringLiteral("F%1 %2%3行 / %4°")
 		.arg(fi+1).arg(f.throw_>=0?QStringLiteral("+"):QString())
-		.arg(qRound(f.throw_));
+		.arg(qRound(f.throw_)).arg(f.dip_,0,'f',0);
 	    p.setPen( QColor(0x1a,0x1a,0x1e) );
 	    const int tw = fm.horizontalAdvance(lbl);
-	    p.fillRect( QRectF(x+3,plot.top()+4,tw+6,fm.height()+4), QColor(0xff,0xe9,0xb0) );
-	    p.drawText( QRectF(x+6,plot.top()+4,tw,fm.height()+4), Qt::AlignLeft, lbl );
+	    p.fillRect( QRectF(line.value(0).x()+3,plot.top()+4,tw+6,fm.height()+4),
+			QColor(0xff,0xe9,0xb0) );
+	    p.drawText( QRectF(line.value(0).x()+6,plot.top()+4,tw,fm.height()+4),
+			Qt::AlignLeft, lbl );
 	}
 
-	// 顶部炮点/检波器符号
+	// 顶部红色倒三角 = 震源（位置由 Model::sources_ 定义）
 	p.setPen( QPen(QColor(0xd8,0x30,0x30),1) );
 	p.setBrush( QBrush(QColor(0xd8,0x30,0x30)) );
-	const int nsrc = std::max(1, m->nx_/8);
-	for ( int i=0; i<nsrc; i++ )
+	for ( const Source& s : m->sources_ )
 	{
-	    const double x = plot.left()+(i+0.5)*plot.width()/nsrc;
+	    if ( !s.enabled_ ) continue;
+	    const double x = plot.left()+(std::clamp(s.col_,0,m->nx_-1)+0.5)*cw;
 	    const double y = plot.top()-5;
 	    QPolygonF tri;
-	    tri << QPointF(x,y+6) << QPointF(x-3,y) << QPointF(x+3,y);
+	    tri << QPointF(x,y+6) << QPointF(x-4,y) << QPointF(x+4,y);
 	    p.drawPolygon( tri );
+	    const double sy = plot.top()+std::clamp((double)s.row_,0.0,(double)m->nz_)*ch;
+	    p.drawLine( QLineF(x,y+6,x,sy) );
 	}
 	p.setBrush( Qt::NoBrush );
 
@@ -237,14 +247,38 @@ protected:
 
 	if ( faultmode_ )
 	{
-	    // 找最近的断层线（水平 12 px 内）
+	    // 找最近的倾斜断层线（到折线段的像素距离 12 px 内）
 	    const double cw = plot.width()/m->nx_;
+	    const double ch = plot.height()/m->nz_;
 	    int best=-1; double bd=1e9;
 	    for ( int fi=0; fi<m->faults_.size(); fi++ )
 	    {
-		const double x = plot.left()+std::clamp((double)m->faults_[fi].col_,0.0,(double)m->nx_)*cw;
-		const double d = std::abs((double)e->pos().x()-x);
-		if ( d<bd ) { bd=d; best=fi; }
+		if ( !m->faults_[fi].enabled_ ) continue;
+		QPointF prev;
+		bool haveprev = false;
+		for ( int j=0; j<=m->nz_; j+=std::max(1,m->nz_/40) )
+		{
+		    const QPointF cur(
+			plot.left()+std::clamp((double)m->faultPlaneCol(fi,(float)j),
+					       0.0,(double)m->nx_)*cw,
+			plot.top()+j*ch );
+		    if ( haveprev )
+		    {
+			const double vx = cur.x()-prev.x();
+			const double vy = cur.y()-prev.y();
+			const double len2 = vx*vx+vy*vy;
+			double t = len2>0.0
+			    ? ((e->pos().x()-prev.x())*vx+
+			       (e->pos().y()-prev.y())*vy)/len2
+			    : 0.0;
+			t = std::clamp( t, 0.0, 1.0 );
+			const double dx = e->pos().x()-(prev.x()+t*vx);
+			const double dy = e->pos().y()-(prev.y()+t*vy);
+			const double d = std::sqrt( dx*dx+dy*dy );
+			if ( d<bd ) { bd=d; best=fi; }
+		    }
+		    prev=cur; haveprev=true;
+		}
 	    }
 	    if ( best>=0 && bd<12.0 )
 	    {
@@ -252,13 +286,14 @@ protected:
 		dragfault_ = best;
 		dragstartcol_ = m->faults_[best].col_;
 		dragstartthrow_ = m->faults_[best].throw_;
+		dragstartdip_ = m->faults_[best].dip_;
 		dragstartx_ = e->pos().x();
 		dragstarty_ = e->pos().y();
 		dlg_->faults_->setCurrentRow( best );
 		dlg_->onFaultSelected();
 		return;
 	    }
-	    dlg_->log( QStringLiteral("断层模式：请拖动橙色/黄色断层线的三角手柄（12 像素内）。") );
+	    dlg_->log( QStringLiteral("断层模式：请拖动橙色/黄色斜断层线（12 像素内）；倾角请用左侧输入框调整。") );
 	    return;
 	}
 
@@ -286,11 +321,14 @@ protected:
 	    const int drow = qRound((e->pos().y()-dragstarty_)/ch);
 	    const int newcol = std::clamp(dragstartcol_+dcol, 1, m->nx_-1);
 	    const float newthrow = dragstartthrow_ + (float)drow;
-	    m->setFault( dragfault_, newcol, newthrow );
+	    const float newdip = dragstartdip_;
+	    m->setFault( dragfault_, newcol, newthrow, newdip );
 	    {
-		QSignalBlocker b1(dlg_->faultcolsp_), b2(dlg_->faultthrowsp_);
+		QSignalBlocker b1(dlg_->faultcolsp_), b2(dlg_->faultthrowsp_),
+			       b3(dlg_->faultdipsp_);
 		dlg_->faultcolsp_->setValue(newcol);
 		dlg_->faultthrowsp_->setValue((double)newthrow);
+		dlg_->faultdipsp_->setValue((double)newdip);
 	    }
 	    dlg_->refreshFaultsLabelOnly();
 	    update();
@@ -304,8 +342,9 @@ protected:
 	if ( dragfault_>=0 )
 	{
 	    const Fault& f = dlg_->model_->faults_[dragfault_];
-	    dlg_->log( QStringLiteral("断层 F%1：位置列 %2，断距 %3 行")
-		      .arg(dragfault_+1).arg(f.col_).arg(f.throw_) );
+	    dlg_->log( QStringLiteral("断层 F%1：位置列 %2，断距 %3 行，倾角 %4°")
+		      .arg(dragfault_+1).arg(f.col_).arg(f.throw_)
+		      .arg(f.dip_,0,'f',0) );
 	    dragfault_ = -1;
 	    dlg_->refreshInfo();
 	    return;
@@ -336,9 +375,8 @@ private:
 	col = std::clamp(col,0,m->nx_-1);
 	row = std::clamp(row,0,m->nz_);
 
-	// 层界面折线画的是“基础界面 + 累计断距”，写回时减去断距
-	const QVector<float> off = m->columnOffsets();
-	const float o = col<off.size() ? off[col] : 0.f;
+	// 层界面折线画的是“基础界面 + 累计断距”，写回时减去该深度的断距
+	const float o = m->offsetAt( col, (float)row );
 	int baserow = qRound((float)row - o);
 	baserow = std::clamp(baserow, 0, m->nz_);
 
@@ -369,6 +407,7 @@ private:
     int				dragfault_ = -1;
     int				dragstartcol_ = 0;
     float			dragstartthrow_ = 0.f;
+    float			dragstartdip_ = 0.f;
     int				dragstartx_ = 0;
     int				dragstarty_ = 0;
 };
@@ -389,6 +428,7 @@ uiGeoDevKitVelModelDlg::uiGeoDevKitVelModelDlg( QWidget* p )
     buildUI();
     refreshLayers();
     refreshFaults();
+    refreshSources();
     refreshInfo();
 }
 
@@ -428,6 +468,8 @@ void uiGeoDevKitVelModelDlg::showDlg()
 		if ( !theveldlg->model_->faults_.isEmpty() )
 		    theveldlg->model_->faults_[0].throw_ = 15.f;
 		theveldlg->refreshLayers();
+		theveldlg->refreshFaults();
+		theveldlg->refreshSources();
 		theveldlg->refreshInfo();
 	    }
 	    theveldlg->grab().save( dir + QStringLiteral("/velmodel.png") );
@@ -439,22 +481,34 @@ void uiGeoDevKitVelModelDlg::showDlg()
 	    if ( rep.open(QIODevice::WriteOnly|QIODevice::Text) )
 	    {
 		QTextStream ts( &rep );
-		ts << QStringLiteral("nx=%1\nnz=%2\nlayers=%3\nfaults=%4\n")
+		ts << QStringLiteral("nx=%1\nnz=%2\nlayers=%3\nfaults=%4\nsources=%5\n")
 		      .arg(theveldlg->model_->nx_)
 		      .arg(theveldlg->model_->nz_)
 		      .arg(theveldlg->model_->layers_.size())
-		      .arg(theveldlg->model_->faults_.size());
+		      .arg(theveldlg->model_->faults_.size())
+		      .arg(theveldlg->model_->sources_.size());
 		for ( int k=0; k<theveldlg->model_->layers_.size(); k++ )
-		    ts << QStringLiteral("layer%1=%2 rho=%3\n")
+		ts << QStringLiteral("layer%1=vp%2 vs%3 rho%4\n")
 			  .arg(k+1)
 			  .arg(theveldlg->model_->layers_[k].vel_)
+			  .arg(theveldlg->model_->layers_[k].vs_)
 			  .arg(theveldlg->model_->layers_[k].rho_);
 		for ( int fi=0; fi<theveldlg->model_->faults_.size(); fi++ )
 		{
 		    const Fault& f = theveldlg->model_->faults_[fi];
-		    ts << QStringLiteral("fault%1=col%2 throw%3\n")
-			      .arg(fi+1).arg(f.col_).arg(f.throw_);
+		    ts << QStringLiteral("fault%1=topcol%2 throw%3 dip%4\n")
+			      .arg(fi+1).arg(f.col_).arg(f.throw_).arg(f.dip_);
 		}
+		QStringList sxlist, szlist;
+		for ( int s : theveldlg->model_->sourceCols() )
+		    sxlist << QString::number(s);
+		for ( int s : theveldlg->model_->sourceRows() )
+		    szlist << QString::number(s);
+		ts << QStringLiteral("sx=[%1]\nsz=[%2]\n")
+		      .arg(sxlist.join(QStringLiteral(",")))
+		      .arg(szlist.join(QStringLiteral(",")));
+		theveldlg->model_->writeFomoSources(
+		    dir + QStringLiteral("/fomo_sources.jl") );
 		ts << QStringLiteral("error=%1\n").arg(err);
 	    }
 	} );
@@ -476,7 +530,7 @@ void uiGeoDevKitVelModelDlg::buildUI()
     title->setStyleSheet( QStringLiteral("font-size:16px;font-weight:600;color:#334c6b;") );
     hdr->addWidget( title ); hdr->addStretch(1);
     QLabel* hint = new QLabel( QStringLiteral(
-	"选层→画布拖动画界面；勾“调整断层”后拖橙色断层线改位置/断距") );
+	"选层→拖动画界面；斜线=断层，顶部红三角=震源") );
     hint->setStyleSheet( QStringLiteral("color:#687b92;font-size:11px;") );
     hdr->addWidget( hint );
     root->addLayout( hdr );
@@ -500,7 +554,7 @@ void uiGeoDevKitVelModelDlg::buildUI()
     left->addWidget( gridgrp );
 
     // 层：速度 + 密度
-    QGroupBox* laygrp = new QGroupBox( QStringLiteral("层（自上而下）· 速度 / 密度") );
+    QGroupBox* laygrp = new QGroupBox( QStringLiteral("层（自上而下）· Vp / Vs / 密度") );
     QVBoxLayout* ll = new QVBoxLayout( laygrp );
     layers_ = new QListWidget;
     layers_->setMinimumHeight( 150 );
@@ -509,15 +563,22 @@ void uiGeoDevKitVelModelDlg::buildUI()
     velsp_ = new QDoubleSpinBox;
     velsp_->setRange( 100, 15000 ); velsp_->setDecimals( 0 );
     velsp_->setSuffix( QStringLiteral(" m/s") );
+    vsp_ = new QDoubleSpinBox;
+    vsp_->setRange( 50, 8000 ); vsp_->setDecimals( 0 );
+    vsp_->setSuffix( QStringLiteral(" m/s") );
     rhosp_ = new QDoubleSpinBox;
     rhosp_->setRange( 1000, 5000 ); rhosp_->setDecimals( 1 );
     rhosp_->setSuffix( QStringLiteral(" kg/m³") );
     QFormLayout* vl = new QFormLayout;
-    vl->addRow( QStringLiteral("选中层速度:"), velsp_ );
+    vl->addRow( QStringLiteral("选中层 Vp:"), velsp_ );
+    vl->addRow( QStringLiteral("选中层 Vs:"), vsp_ );
     vl->addRow( QStringLiteral("选中层密度:"), rhosp_ );
     ll->addLayout( vl );
-    QPushButton* recalcbtn = new QPushButton( QStringLiteral("按 Gardner 重算密度") );
-    ll->addWidget( recalcbtn );
+    QHBoxLayout* recalcl = new QHBoxLayout;
+    QPushButton* recalcbtn = new QPushButton( QStringLiteral("Gardner→密度") );
+    QPushButton* recalcvsbtn = new QPushButton( QStringLiteral("Vp/1.73→Vs") );
+    recalcl->addWidget( recalcbtn ); recalcl->addWidget( recalcvsbtn );
+    ll->addLayout( recalcl );
 
     QHBoxLayout* lb = new QHBoxLayout;
     QPushButton* addbtn = new QPushButton( QStringLiteral("＋ 加层") );
@@ -536,21 +597,24 @@ void uiGeoDevKitVelModelDlg::buildUI()
     ll->addLayout( fml );
     left->addWidget( laygrp );
 
-    // 断层
-    QGroupBox* fltgrp = new QGroupBox( QStringLiteral("断层 / 错断（拖动画布断层线改断距）") );
+    // 断层（可倾斜）
+    QGroupBox* fltgrp = new QGroupBox( QStringLiteral("断层 / 错断 / 倾角") );
     QVBoxLayout* fl = new QVBoxLayout( fltgrp );
     faults_ = new QListWidget;
-    faults_->setMinimumHeight( 64 );
-    faults_->setMaximumHeight( 96 );
+    faults_->setMinimumHeight( 60 );
+    faults_->setMaximumHeight( 88 );
     fl->addWidget( faults_ );
-    faultmode_ = new QCheckBox( QStringLiteral("调整断层模式（勾选后拖画布断层线）") );
+    faultmode_ = new QCheckBox( QStringLiteral("调整断层模式（勾选后拖画布斜线改位置/断距）") );
     fl->addWidget( faultmode_ );
     faultcolsp_ = new QSpinBox; faultcolsp_->setRange(1,1023);
     faultthrowsp_ = new QDoubleSpinBox; faultthrowsp_->setRange(-200,200);
     faultthrowsp_->setDecimals(1); faultthrowsp_->setSuffix( QStringLiteral(" 行") );
+    faultdipsp_ = new QDoubleSpinBox; faultdipsp_->setRange(-85,85);
+    faultdipsp_->setDecimals(1); faultdipsp_->setSuffix( QStringLiteral("°") );
     QFormLayout* ff = new QFormLayout;
-    ff->addRow( QStringLiteral("断层位置(列):"), faultcolsp_ );
+    ff->addRow( QStringLiteral("顶部位置(列):"), faultcolsp_ );
     ff->addRow( QStringLiteral("断距(+下降):"), faultthrowsp_ );
+    ff->addRow( QStringLiteral("倾角(0直立):"), faultdipsp_ );
     fl->addLayout( ff );
     QHBoxLayout* fb = new QHBoxLayout;
     QPushButton* addfbtn = new QPushButton( QStringLiteral("＋ 加断层") );
@@ -558,6 +622,37 @@ void uiGeoDevKitVelModelDlg::buildUI()
     fb->addWidget(addfbtn); fb->addWidget(delfbtn);
     fl->addLayout( fb );
     left->addWidget( fltgrp );
+
+    // 震源位置与排布（Fomo sx/sz）
+    QGroupBox* srcgrp = new QGroupBox( QStringLiteral("震源位置 / 排布（Fomo sx,sz）") );
+    QVBoxLayout* sl = new QVBoxLayout( srcgrp );
+    sources_ = new QListWidget;
+    sources_->setMinimumHeight( 54 );
+    sources_->setMaximumHeight( 76 );
+    sl->addWidget( sources_ );
+    sourcecolsp_ = new QSpinBox; sourcecolsp_->setRange(0,1023);
+    sourcerowsp_ = new QSpinBox; sourcerowsp_->setRange(0,1023);
+    QFormLayout* sf = new QFormLayout;
+    sf->addRow( QStringLiteral("震源列 sx:"), sourcecolsp_ );
+    sf->addRow( QStringLiteral("震源行 sz:"), sourcerowsp_ );
+    sl->addLayout( sf );
+    nsrcsp_ = new QSpinBox; nsrcsp_->setRange(1,64); nsrcsp_->setValue(5);
+    srcstartsp_ = new QSpinBox; srcstartsp_->setRange(0,1023); srcstartsp_->setValue(10);
+    srcendsp_ = new QSpinBox; srcendsp_->setRange(0,1023); srcendsp_->setValue(110);
+    QFormLayout* saf = new QFormLayout;
+    saf->addRow( QStringLiteral("等间距炮数:"), nsrcsp_ );
+    saf->addRow( QStringLiteral("起始列:"), srcstartsp_ );
+    saf->addRow( QStringLiteral("结束列:"), srcendsp_ );
+    sl->addLayout( saf );
+    QHBoxLayout* sb = new QHBoxLayout;
+    QPushButton* addsbtn = new QPushButton( QStringLiteral("＋ 加震源") );
+    QPushButton* delbtn2 = new QPushButton( QStringLiteral("－ 删震源") );
+    QPushButton* arraybtn = new QPushButton( QStringLiteral("生成等间距") );
+    sb->addWidget(addsbtn); sb->addWidget(delbtn2); sb->addWidget(arraybtn);
+    sl->addLayout( sb );
+    QPushButton* expsrcbtn = new QPushButton( QStringLiteral("导出 Fomo sx/sz…") );
+    sl->addWidget( expsrcbtn );
+    left->addWidget( srcgrp );
 
     QGroupBox* hisgrp = new QGroupBox( QStringLiteral("撤销 / 重置") );
     QHBoxLayout* hl = new QHBoxLayout( hisgrp );
@@ -612,10 +707,14 @@ void uiGeoDevKitVelModelDlg::buildUI()
 		      [this](int){ onLayerSelected(); } );
     QObject::connect( velsp_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
 		      this, [this](){ onVelocityChanged(); } );
+    QObject::connect( vsp_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+		      this, [this](){ onShearChanged(); } );
     QObject::connect( rhosp_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
 		      this, [this](){ onDensityChanged(); } );
     QObject::connect( recalcbtn, &QPushButton::clicked, this,
 		      &uiGeoDevKitVelModelDlg::recalcDensity );
+    QObject::connect( recalcvsbtn, &QPushButton::clicked, this,
+		      &uiGeoDevKitVelModelDlg::recalcShear );
     QObject::connect( addbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::addLayer );
     QObject::connect( delbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::removeLayer );
     QObject::connect( upbtn, &QPushButton::clicked, this, [this](){ moveLayer(-1); } );
@@ -628,11 +727,23 @@ void uiGeoDevKitVelModelDlg::buildUI()
 		      this, [this](){ onFaultChanged(); } );
     QObject::connect( faultthrowsp_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
 		      this, [this](){ onFaultChanged(); } );
+    QObject::connect( faultdipsp_, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+		      this, [this](){ onFaultChanged(); } );
     QObject::connect( addfbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::addFault );
     QObject::connect( delfbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::removeFault );
     QObject::connect( faultmode_, &QCheckBox::toggled, this,
 		      [this](bool on){ static_cast<VelCanvas*>(canvas_)->setFaultMode(on);
 				       refreshLayers(); } );
+    QObject::connect( sources_, &QListWidget::currentRowChanged, this,
+		      [this](int){ onSourceSelected(); } );
+    QObject::connect( sourcecolsp_, QOverload<int>::of(&QSpinBox::valueChanged),
+		      this, [this](){ onSourceChanged(); } );
+    QObject::connect( sourcerowsp_, QOverload<int>::of(&QSpinBox::valueChanged),
+		      this, [this](){ onSourceChanged(); } );
+    QObject::connect( addsbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::addSource );
+    QObject::connect( delbtn2, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::removeSource );
+    QObject::connect( arraybtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::makeSourceArray );
+    QObject::connect( expsrcbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::exportSources );
     QObject::connect( undobtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::undo );
     QObject::connect( redobtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::redo );
     QObject::connect( exbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::resetExample );
@@ -641,9 +752,15 @@ void uiGeoDevKitVelModelDlg::buildUI()
     QObject::connect( pngbtn, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::exportPNG );
     QObject::connect( applybtn_, &QPushButton::clicked, this, &uiGeoDevKitVelModelDlg::applyToForward );
     QObject::connect( nxsp_, QOverload<int>::of(&QSpinBox::valueChanged),
-		      this, [this](){ refreshInfo(); canvas_->update(); } );
+		      this, [this](){
+			  faultcolsp_->setMaximum(nxsp_->value()-1);
+			  sourcecolsp_->setMaximum(nxsp_->value()-1);
+			  srcendsp_->setMaximum(nxsp_->value()-1);
+			  refreshInfo(); canvas_->update(); } );
     QObject::connect( nzsp_, QOverload<int>::of(&QSpinBox::valueChanged),
-		      this, [this](){ refreshInfo(); canvas_->update(); } );
+		      this, [this](){
+			  sourcerowsp_->setMaximum(nzsp_->value()-1);
+			  refreshInfo(); canvas_->update(); } );
 }
 
 
@@ -664,8 +781,9 @@ void uiGeoDevKitVelModelDlg::refreshLayers()
 		  .arg( sum/lyr.bottom_.size(), 0, 'f', 1 );
 	}
 	QListWidgetItem* it = new QListWidgetItem(
-	    QStringLiteral("%1  %2 m/s  %3 kg/m³  ·  %4")
-	      .arg(k+1).arg((int)lyr.vel_).arg(qRound(lyr.rho_)).arg(dep) );
+	QStringLiteral("%1  Vp %2  Vs %3  ρ %4  ·  %5")
+	  .arg(k+1).arg((int)lyr.vel_).arg((int)lyr.vs_)
+	  .arg(qRound(lyr.rho_)).arg(dep) );
 	it->setBackground( lyr.color_.lighter(185) );
 	it->setForeground( QColor(0x20,0x28,0x34) );
 	layers_->addItem( it );
@@ -685,9 +803,11 @@ void uiGeoDevKitVelModelDlg::refreshFaults()
     {
 	const Fault& f = model_->faults_[fi];
 	QListWidgetItem* it = new QListWidgetItem(
-	    QStringLiteral("F%1  列 %2  断距 %3 行  ·  %4")
-	      .arg(fi+1).arg(f.col_).arg(f.throw_>=0?QStringLiteral("+"):QString())
-	      .arg(qRound(f.throw_)).arg(f.name_) );
+	    QStringLiteral("F%1  顶列 %2  断距 %3 行  倾角 %4°")
+	      .arg(fi+1).arg(f.col_)
+	      .arg(QStringLiteral("%1%2").arg(f.throw_>=0?QStringLiteral("+"):QString())
+		   .arg(qRound(f.throw_)))
+	      .arg(f.dip_,0,'f',0) );
 	it->setBackground( QColor(0xff,0xf3,0xd8) );
 	it->setForeground( QColor(0x40,0x34,0x18) );
 	faults_->addItem( it );
@@ -707,12 +827,37 @@ void uiGeoDevKitVelModelDlg::refreshFaultsLabelOnly()
     {
 	const Fault& f = model_->faults_[fi];
 	faults_->item(fi)->setText(
-	    QStringLiteral("F%1  列 %2  断距 %3 行  ·  %4")
-	      .arg(fi+1).arg(f.col_).arg(f.throw_>=0?QStringLiteral("+"):QString())
-	      .arg(qRound(f.throw_)).arg(f.name_) );
+	    QStringLiteral("F%1  顶列 %2  断距 %3 行  倾角 %4°")
+	      .arg(fi+1).arg(f.col_)
+	      .arg(QStringLiteral("%1%2").arg(f.throw_>=0?QStringLiteral("+"):QString())
+		   .arg(qRound(f.throw_)))
+	      .arg(f.dip_,0,'f',0) );
     }
     faults_->blockSignals( blocked );
     if ( keep>=0 && keep<faults_->count() ) faults_->setCurrentRow( keep );
+}
+
+
+void uiGeoDevKitVelModelDlg::refreshSources()
+{
+    if ( !sources_ ) return;
+    const int keep = sources_->currentRow();
+    const bool blocked = sources_->blockSignals( true );
+    sources_->clear();
+    for ( int si=0; si<model_->sources_.size(); si++ )
+    {
+	const Source& s = model_->sources_[si];
+	QListWidgetItem* it = new QListWidgetItem(
+	    QStringLiteral("S%1  sx=%2  sz=%3")
+	      .arg(si+1).arg(s.col_+1).arg(s.row_+1) );
+	it->setBackground( QColor(0xfd,0xe8,0xe8) );
+	it->setForeground( QColor(0x5a,0x24,0x24) );
+	sources_->addItem( it );
+    }
+    sources_->blockSignals( blocked );
+    if ( sources_->count()>0 )
+	sources_->setCurrentRow( std::clamp(keep,0,sources_->count()-1) );
+    if ( canvas_ ) canvas_->update();
 }
 
 
@@ -724,18 +869,23 @@ void uiGeoDevKitVelModelDlg::refreshInfo()
     model_->dx_ = dxsp_->value();
     model_->dz_ = dzsp_->value();
     const std::vector<float> vp = model_->grid();
+    const std::vector<float> vs = model_->shear();
     const std::vector<float> rho = model_->density();
-    float vmin=1e9f, vmax=-1e9f, rmin=1e9f, rmax=-1e9f;
+    float vmin=1e9f, vmax=-1e9f, smin=1e9f, smax=-1e9f,
+	  rmin=1e9f, rmax=-1e9f;
     for ( size_t i=0; i<vp.size(); i++ )
     {
 	vmin=std::min(vmin,vp[i]); vmax=std::max(vmax,vp[i]);
+	smin=std::min(smin,vs[i]); smax=std::max(smax,vs[i]);
 	rmin=std::min(rmin,rho[i]); rmax=std::max(rmax,rho[i]);
     }
     infolbl_->setText( QStringLiteral(
-	"网格 %1×%2 · 层 %3 · 断层 %4 · 速度 %5–%6 m/s · 密度 %7–%8 kg/m³ · 撤销 %9 / 重做 %10")
+	"网格 %1×%2 · 层 %3 · 断层 %4 · 震源 %5 · Vp %6–%7 · Vs %8–%9 m/s · 密度 %10–%11 kg/m³ · 撤销 %12 / 重做 %13")
 	.arg(model_->nx_).arg(model_->nz_)
 	.arg(model_->layers_.size()).arg(model_->faults_.size())
+	.arg(model_->sources_.size())
 	.arg(qRound(vmin)).arg(qRound(vmax))
+	.arg(qRound(smin)).arg(qRound(smax))
 	.arg(qRound(rmin)).arg(qRound(rmax))
 	.arg(model_->canUndo()).arg(model_->canRedo()) );
 }
@@ -746,8 +896,9 @@ void uiGeoDevKitVelModelDlg::onLayerSelected()
     const int k = layers_->currentRow();
     if ( k>=0 && k<model_->layers_.size() )
     {
-	QSignalBlocker b1( velsp_ ), b2( rhosp_ );
+	QSignalBlocker b1( velsp_ ), b2( vsp_ ), b3( rhosp_ );
 	velsp_->setValue( model_->layers_[k].vel_ );
+	vsp_->setValue( model_->layers_[k].vs_ );
 	rhosp_->setValue( model_->layers_[k].rho_ );
     }
     if ( auto* cv = static_cast<VelCanvas*>(canvas_) )
@@ -768,6 +919,20 @@ void uiGeoDevKitVelModelDlg::onVelocityChanged()
     canvas_->update();
     refreshInfo();
     log( QStringLiteral("层 %1 速度改为 %2 m/s").arg(k+1).arg((int)lyr.vel_) );
+}
+
+
+void uiGeoDevKitVelModelDlg::onShearChanged()
+{
+    const int k = layers_->currentRow();
+    if ( k<0 || k>=model_->layers_.size() ) return;
+    Layer& lyr = model_->layers_[k];
+    if ( qAbs(lyr.vs_-(float)vsp_->value())<0.5f ) return;
+    model_->pushUndo();
+    lyr.vs_ = (float)vsp_->value();
+    refreshLayers();
+    refreshInfo();
+    log( QStringLiteral("层 %1 Vs 改为 %2 m/s").arg(k+1).arg((int)lyr.vs_) );
 }
 
 
@@ -795,8 +960,23 @@ void uiGeoDevKitVelModelDlg::recalcDensity()
 	QSignalBlocker b( rhosp_ );
 	rhosp_->setValue( model_->layers_[k].rho_ );
     }
-    refreshInfo();
+    refreshLayers(); refreshInfo();
     log( QStringLiteral("已按 Gardner 公式 rho=1000+0.32v 重算所有层密度。") );
+}
+
+
+void uiGeoDevKitVelModelDlg::recalcShear()
+{
+    model_->pushUndo();
+    model_->recalcShear( 1.73f );
+    const int k = layers_->currentRow();
+    if ( k>=0 && k<model_->layers_.size() )
+    {
+	QSignalBlocker b( vsp_ );
+	vsp_->setValue( model_->layers_[k].vs_ );
+    }
+    refreshLayers(); refreshInfo();
+    log( QStringLiteral("已按 Vp/1.73 重算所有层 Vs。") );
 }
 
 
@@ -841,6 +1021,7 @@ void uiGeoDevKitVelModelDlg::moveLayer( int dir )
     if ( k<0 || t<0 || t>=model_->layers_.size() ) return;
     model_->pushUndo();
     std::swap( model_->layers_[k].vel_, model_->layers_[t].vel_ );
+    std::swap( model_->layers_[k].vs_, model_->layers_[t].vs_ );
     std::swap( model_->layers_[k].rho_, model_->layers_[t].rho_ );
     std::swap( model_->layers_[k].color_, model_->layers_[t].color_ );
     std::swap( model_->layers_[k].name_, model_->layers_[t].name_ );
@@ -879,9 +1060,9 @@ void uiGeoDevKitVelModelDlg::addFault()
 {
     model_->pushUndo();
     const int col = std::clamp( model_->nx_/2, 1, model_->nx_-1 );
-    const int idx = model_->addFaultAt( col, 6.f );
+    const int idx = model_->addFaultAt( col, 6.f, 0.f );
     refreshFaults(); refreshInfo();
-    log( QStringLiteral("已加断层 F%1（列 %2，断距 6 行）。拖动画布断层线改断距。")
+    log( QStringLiteral("已加断层 F%1（顶列 %2，断距 6 行，倾角 0°）。可用倾角框改成斜断层。")
 	 .arg(idx+1).arg(col) );
 }
 
@@ -906,9 +1087,10 @@ void uiGeoDevKitVelModelDlg::onFaultSelected()
     const int k = faults_->currentRow();
     if ( k>=0 && k<model_->faults_.size() )
     {
-	QSignalBlocker b1( faultcolsp_ ), b2( faultthrowsp_ );
+	QSignalBlocker b1( faultcolsp_ ), b2( faultthrowsp_ ), b3( faultdipsp_ );
 	faultcolsp_->setValue( model_->faults_[k].col_ );
 	faultthrowsp_->setValue( model_->faults_[k].throw_ );
+	faultdipsp_->setValue( model_->faults_[k].dip_ );
     }
     canvas_->update();
 }
@@ -921,12 +1103,99 @@ void uiGeoDevKitVelModelDlg::onFaultChanged()
     Fault& f = model_->faults_[k];
     const int nc = std::clamp( faultcolsp_->value(), 1, model_->nx_-1 );
     const float nt = (float)faultthrowsp_->value();
-    if ( nc==f.col_ && qAbs(nt-f.throw_)<0.05f ) return;
+    const float nd = (float)faultdipsp_->value();
+    if ( nc==f.col_ && qAbs(nt-f.throw_)<0.05f && qAbs(nd-f.dip_)<0.05f ) return;
     model_->pushUndo();
-    f.col_ = nc; f.throw_ = nt;
+    f.col_ = nc; f.throw_ = nt; f.dip_ = nd;
     refreshFaultsLabelOnly(); refreshInfo(); canvas_->update();
-    log( QStringLiteral("断层 F%1：位置列 %2，断距 %3 行")
-	 .arg(k+1).arg(nc).arg(nt,0,'f',1) );
+    log( QStringLiteral("断层 F%1：顶列 %2，断距 %3 行，倾角 %4°")
+	 .arg(k+1).arg(nc).arg(nt,0,'f',1).arg(nd,0,'f',1) );
+}
+
+
+void uiGeoDevKitVelModelDlg::onSourceSelected()
+{
+    const int k = sources_->currentRow();
+    if ( k>=0 && k<model_->sources_.size() )
+    {
+	QSignalBlocker b1( sourcecolsp_ ), b2( sourcerowsp_ );
+	sourcecolsp_->setValue( model_->sources_[k].col_ );
+	sourcerowsp_->setValue( model_->sources_[k].row_ );
+    }
+    if ( canvas_ ) canvas_->update();
+}
+
+
+void uiGeoDevKitVelModelDlg::onSourceChanged()
+{
+    const int k = sources_->currentRow();
+    if ( k<0 || k>=model_->sources_.size() ) return;
+    const int nc = std::clamp( sourcecolsp_->value(), 0, model_->nx_-1 );
+    const int nr = std::clamp( sourcerowsp_->value(), 0, model_->nz_-1 );
+    Source& s = model_->sources_[k];
+    if ( nc==s.col_ && nr==s.row_ ) return;
+    model_->pushUndo();
+    s.col_ = nc; s.row_ = nr;
+    refreshSources(); refreshInfo();
+    log( QStringLiteral("震源 S%1：sx=%2，sz=%3（Fomo 1 基索引）")
+	 .arg(k+1).arg(nc+1).arg(nr+1) );
+}
+
+
+void uiGeoDevKitVelModelDlg::addSource()
+{
+    model_->pushUndo();
+    const int col = std::clamp( sourcecolsp_->value(), 0, model_->nx_-1 );
+    const int row = std::clamp( sourcerowsp_->value(), 0, model_->nz_-1 );
+    const int idx = model_->addSource( col, row );
+    refreshSources(); refreshInfo();
+    log( QStringLiteral("已加震源 S%1：sx=%2，sz=%3。")
+	 .arg(idx+1).arg(col+1).arg(row+1) );
+}
+
+
+void uiGeoDevKitVelModelDlg::removeSource()
+{
+    const int k = sources_->currentRow();
+    if ( k<0 || k>=model_->sources_.size() )
+    {
+	log( QStringLiteral("请先选中一个震源。") );
+	return;
+    }
+    model_->pushUndo();
+    model_->removeSource( k );
+    refreshSources(); refreshInfo();
+    log( QStringLiteral("已删除震源，剩 %1 个。").arg(model_->sources_.size()) );
+}
+
+
+void uiGeoDevKitVelModelDlg::makeSourceArray()
+{
+    model_->pushUndo();
+    const int n = nsrcsp_->value();
+    const int a = srcstartsp_->value();
+    const int b = srcendsp_->value();
+    const int row = std::clamp( sourcerowsp_->value(), 0, model_->nz_-1 );
+    model_->setSourcesUniform( n, a, b, row );
+    refreshSources(); refreshInfo();
+    log( QStringLiteral("已生成 %1 个震源：sx %2…%3，sz=%4（画面向上三角为震源）")
+	 .arg(n).arg(std::min(a,b)+1).arg(std::max(a,b)+1).arg(row+1) );
+}
+
+
+void uiGeoDevKitVelModelDlg::exportSources()
+{
+    const QString fn = QFileDialog::getSaveFileName( this,
+	QStringLiteral("导出 Fomo 震源参数"), QStringLiteral("fomo_sources.jl"),
+	QStringLiteral("Julia / 文本 (*.jl *.txt);;所有文件 (*)") );
+    if ( fn.isEmpty() ) return;
+    QString err;
+    if ( !model_->writeFomoSources( fn, &err ) )
+    {
+	QMessageBox::warning( this, QStringLiteral("导出失败"), err );
+	return;
+    }
+    log( QStringLiteral("已导出 Fomo 震源参数：%1").arg(fn) );
 }
 
 
@@ -934,7 +1203,7 @@ void uiGeoDevKitVelModelDlg::undo()
 {
     if ( model_->undo() )
     {
-	refreshLayers(); refreshFaults(); refreshInfo(); canvas_->update();
+	refreshLayers(); refreshFaults(); refreshSources(); refreshInfo(); canvas_->update();
 	log( QStringLiteral("已撤销") );
     }
 }
@@ -944,7 +1213,7 @@ void uiGeoDevKitVelModelDlg::redo()
 {
     if ( model_->redo() )
     {
-	refreshLayers(); refreshFaults(); refreshInfo(); canvas_->update();
+	refreshLayers(); refreshFaults(); refreshSources(); refreshInfo(); canvas_->update();
 	log( QStringLiteral("已重做") );
     }
 }
@@ -956,8 +1225,8 @@ void uiGeoDevKitVelModelDlg::resetExample()
     model_->makeExample();
     nxsp_->setValue( model_->nx_ );
     nzsp_->setValue( model_->nz_ );
-    refreshLayers(); refreshFaults(); refreshInfo(); canvas_->update();
-    log( QStringLiteral("已重置为 9 层 + 2 断层示例模型") );
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo(); canvas_->update();
+    log( QStringLiteral("已重置为 9 层 + 2 条斜断层 + 5 个震源示例模型") );
 }
 
 
@@ -970,7 +1239,7 @@ void uiGeoDevKitVelModelDlg::setGrid( int nx, int nz, double dx, double dz )
     for ( Layer& lyr : model_->layers_ )
 	if ( lyr.bottom_.size()!=nx )
 	    lyr.bottom_.fill( (float)nz/2, nx );
-    refreshLayers(); refreshFaults(); refreshInfo(); canvas_->update();
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo(); canvas_->update();
 }
 
 
@@ -984,7 +1253,7 @@ bool uiGeoDevKitVelModelDlg::loadGrid( const std::vector<float>& vp, int nx, int
     }
     nxsp_->setValue(nx); nzsp_->setValue(nz);
     model_->dx_ = dxsp_->value(); model_->dz_ = dzsp_->value();
-    refreshLayers(); refreshFaults(); refreshInfo(); canvas_->update();
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo(); canvas_->update();
     log( QStringLiteral("已从 %1×%2 网格导入，分为 %3 层（密度按 Gardner 初始化）")
 	 .arg(nx).arg(nz).arg(nlaysp_->value()) );
     return true;
@@ -1048,7 +1317,8 @@ void uiGeoDevKitVelModelDlg::exportPNG()
 
 void uiGeoDevKitVelModelDlg::setApplyCallback(
     std::function<void(const std::vector<float>&,const std::vector<float>&,
-		       int,int,double)> cb )
+		       const std::vector<float>&,int,int,double,
+		       const QVector<int>&,const QVector<int>&)> cb )
 {
     applycb_ = cb;
     if ( applybtn_ ) applybtn_->setVisible( (bool)cb );
@@ -1062,7 +1332,9 @@ void uiGeoDevKitVelModelDlg::applyToForward()
     model_->nz_ = nzsp_->value();
     model_->dx_ = dxsp_->value();
     model_->dz_ = dzsp_->value();
-    applycb_( model_->grid(), model_->density(),
-	      model_->nx_, model_->nz_, model_->dx_ );
-    log( QStringLiteral("已应用到 Fomo 正演（速度+密度均含断层）。") );
+    applycb_( model_->grid(), model_->shear(), model_->density(),
+	      model_->nx_, model_->nz_, model_->dx_,
+	      model_->sourceCols(), model_->sourceRows() );
+    log( QStringLiteral("已应用到 Fomo 正演（Vp/Vs/密度含斜断层，震源 %1 个）。")
+	 .arg(model_->sourceCols().size()) );
 }

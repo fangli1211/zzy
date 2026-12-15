@@ -15,8 +15,9 @@ f32 文件交换速度/密度模型与炮记录。所有 Julia 代码是明文 .
 可在 share/GeoDevKit/julia 下逐行审计或独立复算。
 
 数据布局：
-  vp/rho : [nx*nz] float32，x 变化最快（与 Julia reshape(nx,nz) 一致）
-  seis   : 输出 [nrec*nt]，调用方按道优先读取（第 r 道 = &out[r*nt]）
+  vp/vs/rho : [nx*nz] float32，x 变化最快（与 Julia reshape(nx,nz) 一致）
+  seis      : 输出 [nrec*nt]，调用方按道优先读取（第 r 道 = &out[r*nt]）
+  弹性波输出 seisvx/seisvz 同为 [nrec*nt] 道优先布局。
 ________________________________________________________________________
 -*/
 
@@ -63,9 +64,23 @@ public:
     bool		forward( const float* vp,const float* rho,int nx,int nz,
 			float dh,float dt,int nt,float f0,int nbc,int fdorder,
 			const char* boundary,bool freesurface,
-			int sx,int sz,int rx0,int rx1,int rxstep,int rz,
+			const std::vector<int>& sxs,const std::vector<int>& szs,
+			int rx0,int rx1,int rxstep,int rz,
 			std::vector<float>& seis,BufferString& report,
 			BufferString& err,const Progress& =Progress() );
+
+    /*! 2D elastic forward modelling (Fomo.elastic2d).
+	vp/vs/rho: nx*nz floats (x fastest); seisvx/seisvz receive
+	nrec*nt floats each, trace-major. */
+    bool		forwardElastic( const float* vp,const float* vs,
+			const float* rho,int nx,int nz,
+			float dh,float dt,int nt,float f0,int nbc,int fdorder,
+			const char* boundary,bool freesurface,
+			const std::vector<int>& sxs,const std::vector<int>& szs,
+			int rx0,int rx1,int rxstep,int rz,
+			std::vector<float>& seisvx,std::vector<float>& seisvz,
+			BufferString& report,BufferString& err,
+			const Progress& =Progress() );
 
     /*! Temp directory of the last call; kept on failure for inspection. */
     const char*		lastWorkDir() const	{ return workdir_.buf(); }
@@ -74,6 +89,15 @@ private:
     bool		prepare( BufferString& err ) const;
     bool		exec( const char* const* args,int nargs,BufferString& out,
 			      int timeoutms,const Progress& ) const;
+    bool		run( bool elastic,const float* vp,const float* vs,
+			     const float* rho,int nx,int nz,
+			     float dh,float dt,int nt,float f0,int nbc,int fdorder,
+			     const char* boundary,bool freesurface,
+			     const std::vector<int>& sxs,const std::vector<int>& szs,
+			     int rx0,int rx1,int rxstep,int rz,
+			     std::vector<float>* seis,std::vector<float>* seisvx,
+			     std::vector<float>* seisvz,BufferString& report,
+			     BufferString& err,const Progress& );
 
     BufferString	exe_;
     BufferString	scriptdir_;

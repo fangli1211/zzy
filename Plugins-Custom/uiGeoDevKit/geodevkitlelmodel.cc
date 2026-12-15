@@ -10,6 +10,7 @@ ________________________________________________________________________
 
 #include <QFile>
 #include <QFileInfo>
+#include <QStringList>
 
 #include <algorithm>
 #include <cmath>
@@ -56,7 +57,9 @@ void Model::reset( int nx, int nz, float v )
     nx_ = nx; nz_ = nz;
     layers_.clear();
     faults_.clear();
+    sources_.clear();
     layers_ += Layer( QStringLiteral("层 1"), v, speedColor(v) );
+    sources_ += Source( std::max(0,nx/2), 2 );
 }
 
 
@@ -67,15 +70,36 @@ void Model::flatten( int layeridx, float row )
 }
 
 
+float Model::faultPlaneCol( int idx, float row ) const
+{
+    if ( idx<0 || idx>=faults_.size() ) return (float)nx_;
+    const Fault& f = faults_[idx];
+    if ( !f.enabled_ ) return (float)nx_;
+    const double rad = f.dip_ * 3.14159265358979323846 / 180.0;
+    const double shift = std::tan(rad) * (double)std::max(0.f,row);
+    return std::clamp((double)f.col_ + shift, 0.0, (double)nx_);
+}
+
+
+float Model::offsetAt( int col, float row ) const
+{
+    float off = 0.f;
+    for ( int fi=0; fi<faults_.size(); fi++ )
+    {
+	const Fault& f = faults_[fi];
+	if ( !f.enabled_ ) continue;
+	if ( (float)col >= faultPlaneCol(fi,row) ) off += f.throw_;
+    }
+    return off;
+}
+
+
 QVector<float> Model::columnOffsets() const
 {
     QVector<float> off( nx_, 0.f );
-    for ( const Fault& f : faults_ )
-    {
-	if ( !f.enabled_ || f.col_<=0 ) continue;
-	for ( int i=f.col_; i<nx_; i++ )
-	    off[i] += f.throw_;
-    }
+    const float midrow = (float)nz_ * 0.5f;
+    for ( int i=0; i<nx_; i++ )
+	off[i] = offsetAt( i, midrow );
     return off;
 }
 
@@ -108,8 +132,14 @@ float Model::boundaryRow( int k, int i ) const
     if ( k<0 || i<0 || i>=nx_ ) return (float)nz_;
     const QVector<float> bd = columnBoundaries( i );
     if ( k>=bd.size() ) return (float)nz_;
-    const QVector<float> off = columnOffsets();
-    return bd[k] + ( i<off.size() ? off[i] : 0.f );
+    float row = bd[k];
+    for ( int it=0; it<3; it++ )
+    {
+	const float next = bd[k] + offsetAt( i, row );
+	if ( qAbs(next-row)<0.01f ) { row=next; break; }
+	row = next;
+    }
+    return std::clamp( row, 0.f, (float)nz_ );
 }
 
 
@@ -118,25 +148,22 @@ std::vector<int> Model::layerMap() const
     std::vector<int> lm( (size_t)nx_*nz_, 0 );
     if ( layers_.isEmpty() || nx_<=0 || nz_<=0 ) return lm;
     const int nl = layers_.size();
-    const QVector<float> off = columnOffsets();
 
-    for ( int i=0; i<nx_; i++ )
+    for ( int j=0; j<nz_; j++ )
     {
-	// 该列错断后的界面位置（基础界面 + 累计断距）
-	QVector<float> bd = columnBoundaries( i );
-	const float o = i<off.size() ? off[i] : 0.f;
-	for ( int k=0; k<nl-1; k++ )
+	const float depth = (float)j + 0.5f;
+	for ( int i=0; i<nx_; i++ )
 	{
-	    bd[k] += o;
-	    if ( k>0 && bd[k]<bd[k-1] ) bd[k] = bd[k-1];
-	    if ( bd[k]<0.f ) bd[k]=0.f;
-	    if ( bd[k]>(float)nz_ ) bd[k]=(float)nz_;
-	}
-	bd[nl-1] = (float)nz_;
-
-	for ( int j=0; j<nz_; j++ )
-	{
-	    const float depth = (float)j + 0.5f;
+	    QVector<float> bd = columnBoundaries( i );
+	    const float o = offsetAt( i, depth );
+	    for ( int k=0; k<nl-1; k++ )
+	    {
+		bd[k] += o;
+		if ( k>0 && bd[k]<bd[k-1] ) bd[k] = bd[k-1];
+		if ( bd[k]<0.f ) bd[k]=0.f;
+		if ( bd[k]>(float)nz_ ) bd[k]=(float)nz_;
+	    }
+	    bd[nl-1] = (float)nz_;
 	    int k = 0;
 	    while ( k<nl-1 && depth>=bd[k] ) k++;
 	    lm[(size_t)j*nx_+i] = k;
@@ -153,6 +180,17 @@ std::vector<float> Model::grid() const
     for ( size_t i=0; i<lm.size(); i++ )
 	vp[i] = lm[i]<layers_.size() ? layers_[lm[i]].vel_ : 0.f;
     return vp;
+}
+
+
+std::vector<float> Model::shear() const
+{
+    const std::vector<int> lm = layerMap();
+    std::vector<float> vs( lm.size(), 1000.f );
+    for ( size_t i=0; i<lm.size(); i++ )
+	vs[i] = lm[i]<layers_.size() ?
+		std::max( 1.f, layers_[lm[i]].vs_ ) : 1000.f;
+    return vs;
 }
 
 
@@ -173,9 +211,17 @@ void Model::recalcDensityGardner()
 }
 
 
-int Model::addFaultAt( int col, float thr )
+void Model::recalcShear( float ratio )
 {
-    Fault f( QStringLiteral("断层 %1").arg(faults_.size()+1), col, thr );
+    if ( ratio<1.01f ) ratio = 1.73f;
+    for ( Layer& lyr : layers_ )
+	lyr.vs_ = lyr.vel_/ratio;
+}
+
+
+int Model::addFaultAt( int col, float thr, float dip )
+{
+    Fault f( QStringLiteral("断层 %1").arg(faults_.size()+1), col, thr, dip );
     faults_ += f;
     return faults_.size()-1;
 }
@@ -187,11 +233,12 @@ void Model::removeFault( int idx )
 }
 
 
-void Model::setFault( int idx, int col, float thr )
+void Model::setFault( int idx, int col, float thr, float dip )
 {
     if ( idx<0 || idx>=faults_.size() ) return;
     faults_[idx].col_ = col;
     faults_[idx].throw_ = thr;
+    faults_[idx].dip_ = dip;
 }
 
 
@@ -232,6 +279,94 @@ bool Model::writeF32( const QString& vpf, const QString& rhof, QString* err ) co
     }
     fr.close();
     return true;
+}
+
+
+bool Model::writeFomoSources( const QString& fn, QString* err ) const
+{
+    QStringList cols, rows;
+    for ( const Source& s : sources_ )
+    {
+	if ( !s.enabled_ ) continue;
+	cols << QString::number( std::clamp(s.col_+1,1,nx_) );
+	rows << QString::number( std::clamp(s.row_+1,1,nz_) );
+    }
+    if ( cols.isEmpty() )
+    {
+	if ( err ) *err = QStringLiteral("没有启用的震源。");
+	return false;
+    }
+
+    const QString txt = QStringLiteral(
+	"# Fomo.jl 2D source geometry\n"
+	"# 0-based editor indices were converted to Julia 1-based grid indices\n"
+	"nx=%1\nnz=%2\nnsrc=%3\n"
+	"sx=[%4]\nsz=[%5]\n" )
+	.arg(nx_).arg(nz_).arg(cols.size())
+	.arg(cols.join(QStringLiteral(",")))
+	.arg(rows.join(QStringLiteral(",")));
+
+    QFile f( fn );
+    const QByteArray bytes = txt.toLocal8Bit();
+    if ( !f.open(QIODevice::WriteOnly) || f.write(bytes)!=bytes.size() )
+    {
+	if ( err ) *err = f.errorString();
+	return false;
+    }
+    return true;
+}
+
+
+int Model::addSource( int col, int row )
+{
+    sources_ += Source( std::clamp(col,0,nx_-1), std::clamp(row,0,nz_-1) );
+    return sources_.size()-1;
+}
+
+
+void Model::removeSource( int idx )
+{
+    if ( idx>=0 && idx<sources_.size() ) sources_.remove( idx );
+}
+
+
+void Model::setSource( int idx, int col, int row )
+{
+    if ( idx<0 || idx>=sources_.size() ) return;
+    sources_[idx].col_ = std::clamp( col, 0, nx_-1 );
+    sources_[idx].row_ = std::clamp( row, 0, nz_-1 );
+}
+
+
+void Model::setSourcesUniform( int count, int col0, int col1, int row )
+{
+    sources_.clear();
+    const int n = std::max( 1, count );
+    const int a = std::clamp( std::min(col0,col1), 0, nx_-1 );
+    const int b = std::clamp( std::max(col0,col1), 0, nx_-1 );
+    for ( int i=0; i<n; i++ )
+    {
+	const int c = n==1 ? a : qRound( a + (double)(b-a)*i/(n-1) );
+	sources_ += Source( c, std::clamp(row,0,nz_-1) );
+    }
+}
+
+
+QVector<int> Model::sourceCols() const
+{
+    QVector<int> ret;
+    for ( const Source& s : sources_ )
+	if ( s.enabled_ ) ret += std::clamp(s.col_+1,1,nx_);
+    return ret;
+}
+
+
+QVector<int> Model::sourceRows() const
+{
+    QVector<int> ret;
+    for ( const Source& s : sources_ )
+	if ( s.enabled_ ) ret += std::clamp(s.row_+1,1,nz_);
+    return ret;
 }
 
 
@@ -322,6 +457,7 @@ void Model::pushUndo()
     Snapshot s;
     s.layers_ = layers_;
     s.faults_ = faults_;
+    s.sources_ = sources_;
     undostack_ += s;
     if ( undostack_.size()>80 ) undostack_.remove(0);
     redostack_.clear();
@@ -334,10 +470,12 @@ bool Model::undo()
     Snapshot cur;
     cur.layers_ = layers_;
     cur.faults_ = faults_;
+    cur.sources_ = sources_;
     redostack_ += cur;
     const Snapshot s = undostack_.takeLast();
     layers_ = s.layers_;
     faults_ = s.faults_;
+    sources_ = s.sources_;
     return true;
 }
 
@@ -348,10 +486,12 @@ bool Model::redo()
     Snapshot cur;
     cur.layers_ = layers_;
     cur.faults_ = faults_;
+    cur.sources_ = sources_;
     undostack_ += cur;
     const Snapshot s = redostack_.takeLast();
     layers_ = s.layers_;
     faults_ = s.faults_;
+    sources_ = s.sources_;
     return true;
 }
 
@@ -360,16 +500,20 @@ void Model::makeExample()
 {
     reset( 120, 100, 1800.f );
     // 近似参考图的 9 层：浅黄→绿→蓝→紫→绿→紫→青→紫褐
-    const float vs[] = { 1800.f, 2350.f, 2700.f, 2950.f, 2550.f,
-			 3100.f, 2820.f, 3300.f, 3450.f };
+    const float vps[] = { 1800.f, 2350.f, 2700.f, 2950.f, 2550.f,
+			  3100.f, 2820.f, 3300.f, 3450.f };
+    const float vss[] = { 1050.f, 1380.f, 1580.f, 1720.f, 1490.f,
+			  1810.f, 1650.f, 1930.f, 2010.f };
     const float depths[] = { 15.f, 30.f, 43.f, 51.f, 56.f, 63.f, 70.f, 78.f };
-    const int nl = (int)(sizeof(vs)/sizeof(vs[0]));
+    const int nl = (int)(sizeof(vps)/sizeof(vps[0]));
     const int nb = (int)(sizeof(depths)/sizeof(depths[0]));
 
     layers_.clear();
     for ( int k=0; k<nl; k++ )
     {
-	layers_ += Layer( QStringLiteral("层 %1").arg(k+1), vs[k], speedColor(vs[k]) );
+	Layer lyr( QStringLiteral("层 %1").arg(k+1),
+		   vps[k], speedColor(vps[k]), -1.f, vss[k] );
+	layers_ += lyr;
 	if ( k<nb )
 	{
 	    layers_[k].bottom_.resize( nx_ );
@@ -381,10 +525,13 @@ void Model::makeExample()
 	    }
 	}
     }
-    // 两条断层产生错断（参考图的阶梯）：右盘整体下降/上升
+    // 两条倾斜断层：顶部位置、断距、倾角（0=直立，正=向右倾）
     faults_.clear();
-    addFaultAt( 42, 7.f );    // 断层1：42 列以右下降 7 行
-    addFaultAt( 86, -5.f );   // 断层2：86 列以右上升 5 行
+    addFaultAt( 42, 7.f, 6.f );   // F1：向下右倾，右盘下降 7 行
+    addFaultAt( 86, -5.f, -4.f ); // F2：向下左倾，右盘上升 5 行
+
+    // 默认 5 个震源等间距排列，位于近地表第 2 行（0 基）
+    setSourcesUniform( 5, 10, nx_-10, 2 );
 }
 
 } // namespace GeoDevLel
