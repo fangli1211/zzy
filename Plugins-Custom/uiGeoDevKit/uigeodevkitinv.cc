@@ -80,6 +80,56 @@ static bool sameGrid( const GeoDevInv::Grid3D& a, const GeoDevInv::Grid3D& b )
 	   std::fabs(a.dt-b.dt)<1e-7f;
 }
 
+
+// ② 井控低频模型的参与井筛选（供盲井验证使用）：
+//   OD_GEODEVKIT_INV_LF_WELLS    白名单（逗号分隔，空=全部）
+//   OD_GEODEVKIT_INV_LF_EXCLUDE  黑名单（逗号分隔）
+static QStringList lfFilterWells( const QStringList& all )
+{
+    QStringList out = all;
+    const QString reSplit = QStringLiteral("[,;\\s]+");
+    const QString lfIn = QString::fromLocal8Bit(
+				qgetenv("OD_GEODEVKIT_INV_LF_WELLS") ).trimmed();
+    if ( !lfIn.isEmpty() )
+    {
+	const QStringList inc = lfIn.split(
+	    QRegularExpression( reSplit ), Qt::SkipEmptyParts );
+	for ( int i=out.size()-1; i>=0; i-- )
+	{
+	    bool keep = false;
+	    for ( const QString& s : inc )
+	    {
+		if ( out[i].compare( s.trimmed(), Qt::CaseInsensitive )==0 )
+		{
+		    keep = true;
+		    break;
+		}
+	    }
+	    if ( !keep )
+		out.removeAt( i );
+	}
+    }
+    const QString lfEx = QString::fromLocal8Bit(
+				qgetenv("OD_GEODEVKIT_INV_LF_EXCLUDE") ).trimmed();
+    if ( !lfEx.isEmpty() )
+    {
+	const QStringList exc = lfEx.split(
+	    QRegularExpression( reSplit ), Qt::SkipEmptyParts );
+	for ( int i=out.size()-1; i>=0; i-- )
+	{
+	    for ( const QString& s : exc )
+	    {
+		if ( out[i].compare( s.trimmed(), Qt::CaseInsensitive )==0 )
+		{
+		    out.removeAt( i );
+		    break;
+		}
+	    }
+	}
+    }
+    return out;
+}
+
 static QRgb rainbowColor( double t )
 {
     t = t<0.0 ? 0.0 : ( t>1.0 ? 1.0 : t );
@@ -899,10 +949,11 @@ void uiGeoDevKitInvDlg::runLowFreq()
     QStringList wells;
     for ( int i=0; i<wellcombo_->count(); i++ )
 	wells.append( wellcombo_->itemText(i) );
+    wells = lfFilterWells( wells );
     if ( wells.isEmpty() )
     {
-	logMsg( QStringLiteral("低频模型：工区没有井") );
-	lflbl_->setText( QStringLiteral("构建失败：没有井") );
+	logMsg( QStringLiteral("低频模型：工区没有可用井（或被 LF_WELLS/LF_EXCLUDE 全部排除）") );
+	lflbl_->setText( QStringLiteral("构建失败：没有可用井") );
 	return;
     }
     busy_ = true;
@@ -1012,9 +1063,13 @@ void uiGeoDevKitInvDlg::runInversion()
 	    {
 		trend = lf_;
 		trendOk = true;
+		QStringList lfw;
+		for ( int i=0; i<wellcombo_->count(); i++ )
+		    lfw.append( wellcombo_->itemText(i) );
+		lfw = lfFilterWells( lfw );
 		trep = QStringLiteral(
 		    "BLI 趋势：采用 ② 井控低频模型（%1 口井参与）\n" )
-		    .arg( wellcombo_->count() );
+		    .arg( lfw.size() );
 		lastLfReport_ = trep;
 		logMsg( trep );
 	    }
