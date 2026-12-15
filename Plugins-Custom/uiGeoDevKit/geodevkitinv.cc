@@ -2421,6 +2421,1250 @@ bool GeoDevInv::runBayesianInversion( const QString& seikey, const Grid3D& grid,
 }
 
 
+/*==================== 地质统计学反演（StatMod 风格）辅助 ====================*/
+
+namespace
+{
+
+struct GsRng
+{
+    unsigned long long s = 88172645463325252ull;
+    explicit GsRng( unsigned long long seed )
+    {
+	s = seed ? seed : 88172645463325252ull;
+	for ( int i=0; i<4; i++ ) nextU64();
+    }
+    unsigned long long nextU64()
+    {
+	s ^= s << 13;
+	s ^= s >> 7;
+	s ^= s << 17;
+	return s;
+    }
+    double uniform()
+    {
+	return (double)( nextU64() >> 11 )*( 1.0/9007199254740992.0 );
+    }
+    double normal()
+    {
+	const double u1 = std::max( 1e-12, uniform() );
+	const double u2 = uniform();
+	return std::sqrt( -2.0*std::log( u1 ) )*std::cos( 2.0*PI*u2 );
+    }
+};
+
+static double gsCorr1D( int lag, double range, double expFrac )
+{
+    const double h = std::fabs( (double)lag );
+    if ( h<=0.0 ) return 1.0;
+    if ( range<=1e-9 ) return 0.0;
+    const double f = clampD( expFrac, 0.0, 1.0 );
+    return (1.0-f)*std::exp( -0.5*(h/range)*(h/range) )
+	   + f*std::exp( -h/range );
+}
+
+// 一维协方差核的谱平方根（零填充循环嵌入，长度 M >= 2n-1）
+static bool gsKernelSqrt( int n, double range, double expFrac,
+			  int& M, std::vector<float>& hspec )
+{
+    M = nextPow2( std::max( 4, 2*n-1 ) );
+    std::vector<std::complex<float>> k( (size_t)M,
+					std::complex<float>(0.f,0.f) );
+    for ( int lag=0; lag<M; lag++ )
+    {
+	const int d = lag <= M/2 ? lag : M-lag;
+	double c = 0.0;
+	if ( d==0 ) c = 1.0;
+	else if ( d<n ) c = gsCorr1D( d, range, expFrac );
+	k[(size_t)lag] = std::complex<float>( (float)c, 0.f );
+    }
+    fftRadix2( k, false );
+    hspec.assign( (size_t)M, 0.f );
+    double smax = 0.0;
+    for ( int i=0; i<M; i++ )
+    {
+	const double s = std::max( 0.0, (double)k[(size_t)i].real() );
+	hspec[(size_t)i] = (float)s;
+	smax = std::max( smax, s );
+    }
+    if ( smax<=0.0 )
+	return false;
+    for ( int i=0; i<M; i++ )
+	hspec[(size_t)i] = (float)std::sqrt(
+	    std::max( 0.0, (double)hspec[(size_t)i] ) );
+    return true;
+}
+
+static void gsFilterAxis( std::vector<float>& field, int ninl, int ncrl, int nz,
+			  int axis, const std::vector<float>& hspec, int M )
+{
+    std::vector<std::complex<float>> buf( (size_t)M );
+    auto doLine = [&]()
+    {
+	fftRadix2( buf, false );
+	for ( int i=0; i<M; i++ )
+	    buf[(size_t)i] *= hspec[(size_t)i];
+	fftRadix2( buf, true );
+    };
+    if ( axis==0 )	// 垂向 z
+    {
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		std::fill( buf.begin(), buf.end(),
+			   std::complex<float>(0.f,0.f) );
+		for ( int k=0; k<nz; k++ )
+		    buf[(size_t)k] = std::complex<float>( field[base+k], 0.f );
+		doLine();
+		for ( int k=0; k<nz; k++ )
+		    field[base+k] = buf[(size_t)k].real();
+	    }
+    }
+    else if ( axis==1 )	// xline
+    {
+	for ( int il=0; il<ninl; il++ )
+	    for ( int k=0; k<nz; k++ )
+	    {
+		std::fill( buf.begin(), buf.end(),
+			   std::complex<float>(0.f,0.f) );
+		for ( int ic=0; ic<ncrl; ic++ )
+		    buf[(size_t)ic] = std::complex<float>(
+			field[(size_t)( il*ncrl + ic )*(size_t)nz + k], 0.f );
+		doLine();
+		for ( int ic=0; ic<ncrl; ic++ )
+		    field[(size_t)( il*ncrl + ic )*(size_t)nz + k] =
+			buf[(size_t)ic].real();
+	    }
+    }
+    else		// inline
+    {
+	for ( int ic=0; ic<ncrl; ic++ )
+	    for ( int k=0; k<nz; k++ )
+	    {
+		std::fill( buf.begin(), buf.end(),
+			   std::complex<float>(0.f,0.f) );
+		for ( int il=0; il<ninl; il++ )
+		    buf[(size_t)il] = std::complex<float>(
+			field[(size_t)( il*ncrl + ic )*(size_t)nz + k], 0.f );
+		doLine();
+		for ( int il=0; il<ninl; il++ )
+		    field[(size_t)( il*ncrl + ic )*(size_t)nz + k] =
+			buf[(size_t)il].real();
+	    }
+    }
+}
+
+// 生成 3D 可分离 Gaussian+Exponential+Nugget 单位方差高斯随机场
+static void gsGenerateField( std::vector<float>& field, int ninl, int ncrl,
+			     int nz, double dt,
+			     const GeoDevInv::GeoStatVariogram& v,
+			     GsRng& rng )
+{
+    const size_t total = (size_t)ninl*(size_t)ncrl*(size_t)nz;
+    field.resize( total );
+    for ( size_t i=0; i<total; i++ )
+	field[i] = (float)rng.normal();
+    const double rz = std::max( 0.05, (double)v.range_v_ms/1000.0/dt );
+    const double ril = std::max( 0.05, (double)v.range_inl_tr );
+    const double rcrl = std::max( 0.05, (double)v.range_crl_tr );
+    int M = 0;
+    std::vector<float> hs;
+    if ( gsKernelSqrt( nz, rz, v.exp_frac, M, hs ) )
+	gsFilterAxis( field, ninl, ncrl, nz, 0, hs, M );
+    if ( gsKernelSqrt( ncrl, rcrl, v.exp_frac, M, hs ) )
+	gsFilterAxis( field, ninl, ncrl, nz, 1, hs, M );
+    if ( gsKernelSqrt( ninl, ril, v.exp_frac, M, hs ) )
+	gsFilterAxis( field, ninl, ncrl, nz, 2, hs, M );
+    const double nug = clampD( v.nugget_frac, 0.0, 0.95 );
+    if ( nug>0.0 )
+    {
+	const double a = std::sqrt( std::max( 0.0, 1.0-nug ) );
+	const double b = std::sqrt( nug );
+	for ( size_t i=0; i<total; i++ )
+	    field[i] = (float)( a*(double)field[i] + b*rng.normal() );
+    }
+    double sumsq = 0.0;
+    for ( float x : field )
+	sumsq += (double)x*(double)x;
+    const double sd = std::sqrt( sumsq/(double)std::max<size_t>(1,total) );
+    if ( sd>1e-9 )
+    {
+	const double sc = 1.0/sd;
+	for ( float& x : field )
+	    x = (float)( (double)x*sc );
+    }
+}
+
+// 构建与 BLI 相同的高斯先验下线性算子：G、后验增益 A、更新矩阵 B = I - A G
+static bool gsBuildOperators( int nz, double dt,
+			      const std::vector<float>& wavelet, int wshift,
+			      double sigmaM, double sigmaD,
+			      const GeoDevInv::GeoStatVariogram& var,
+			      std::vector<double>& G, std::vector<double>& A,
+			      std::vector<double>& B )
+{
+    if ( nz<2 || wavelet.empty() )
+	return false;
+    WaveletOp op;
+    op.init( nz, wavelet, wshift );
+    if ( op.norm2<=0.f )
+	return false;
+    G.assign( (size_t)nz*nz, 0.0 );
+    std::vector<std::complex<float>> buf;
+    std::vector<float> rvec( nz ), svec( nz );
+    for ( int j=0; j<nz; j++ )
+    {
+	std::fill( rvec.begin(), rvec.end(), 0.f );
+	if ( j-1>=0 )	rvec[j-1] += 0.5f;
+	if ( j<=nz-2 )	rvec[j] -= 0.5f;
+	op.apply( rvec.data(), svec.data(), false, buf );
+	for ( int i=0; i<nz; i++ )
+	    G[(size_t)i*nz + j] = (double)svec[i];
+    }
+
+    const double rz = std::max( 0.05, (double)var.range_v_ms/1000.0/dt );
+    const double f = clampD( var.exp_frac, 0.0, 1.0 );
+    const double nug = clampD( var.nugget_frac, 0.0, 0.95 );
+    std::vector<double> K( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+	for ( int j=0; j<nz; j++ )
+	{
+	    const double c = gsCorr1D( std::abs(i-j), rz, f );
+	    K[(size_t)i*nz + j] = (1.0-nug)*c + ( i==j ? nug : 0.0 );
+	}
+
+    std::vector<double> GK( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+    {
+	const double* Gi = &G[(size_t)i*nz];
+	for ( int k=0; k<nz; k++ )
+	{
+	    const double* Kk = &K[(size_t)k*nz];
+	    double s = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		s += Gi[j]*Kk[j];
+	    GK[(size_t)i*nz + k] = s;
+	}
+    }
+    std::vector<double> H( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+	for ( int l=0; l<=i; l++ )
+	{
+	    const double* GKi = &GK[(size_t)i*nz];
+	    const double* Gl = &G[(size_t)l*nz];
+	    double s = 0.0;
+	    for ( int j=0; j<nz; j++ )
+		s += GKi[j]*Gl[j];
+	    s *= sigmaM*sigmaM;
+	    if ( i==l ) s += sigmaD*sigmaD;
+	    H[(size_t)i*nz + l] = s;
+	    H[(size_t)l*nz + i] = s;
+	}
+    std::vector<double> L = H;
+    if ( !choleskyFactor( nz, L ) )
+	return false;
+
+    A.assign( (size_t)nz*nz, 0.0 );
+    std::vector<double> rhs( nz ), sol( nz );
+    for ( int col=0; col<nz; col++ )
+    {
+	for ( int i=0; i<nz; i++ )
+	    rhs[i] = sigmaM*sigmaM*GK[(size_t)i*nz + col];
+	choleskySolve( nz, L, rhs.data(), sol.data() );
+	for ( int i=0; i<nz; i++ )
+	    A[(size_t)col*nz + i] = sol[i];
+    }
+    B.assign( (size_t)nz*nz, 0.0 );
+    for ( int i=0; i<nz; i++ )
+	for ( int j=0; j<nz; j++ )
+	{
+	    double s = ( i==j ? 1.0 : 0.0 );
+	    for ( int k=0; k<nz; k++ )
+		s -= A[(size_t)i*nz + k]*G[(size_t)k*nz + j];
+	    B[(size_t)i*nz + j] = s;
+	}
+    return true;
+}
+
+struct GsWellCol
+{
+    int		il = 0, ic = 0;
+    int		obsStart = 0, obsCount = 0;
+};
+
+} // anonymous namespace
+
+
+bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
+		      const std::vector<float>& wavelet, int wavelet_shift,
+		      const LowFreqModel& trend, const GeoStatParams& prm,
+		      const WellProfile* tie,
+		      GeoStatResult& res, QString& report,
+		      const std::function<void(int,int)>& progress )
+{
+    res = GeoStatResult();
+    res.grid = grid;
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<2 )
+    {
+	report = QStringLiteral("GeoStat：网格无效");
+	return false;
+    }
+    if ( wavelet.empty() )
+    {
+	report = QStringLiteral("GeoStat：缺少子波");
+	return false;
+    }
+    if ( !trend.ok || trend.ln_ai.size()!=grid.total() )
+    {
+	report = QStringLiteral("GeoStat：趋势模型缺失或与网格尺寸不一致");
+	return false;
+    }
+    if ( trend.grid.ninl()!=grid.ninl() || trend.grid.ncrl()!=grid.ncrl() ||
+	 trend.grid.nz!=grid.nz || trend.grid.inl0!=grid.inl0 ||
+	 trend.grid.crl0!=grid.crl0 )
+    {
+	report = QStringLiteral("GeoStat：趋势模型网格与反演网格不一致");
+	return false;
+    }
+    MultiID mid;
+    if ( !parseMid( seikey, mid ) )
+    {
+	report = QStringLiteral("GeoStat：无效地震体标识");
+	return false;
+    }
+    PtrMan<IOObj> ioobj = IOM().get( mid );
+    if ( !ioobj )
+    {
+	report = QStringLiteral("GeoStat：工区数据库中找不到地震体");
+	return false;
+    }
+    QString err;
+    if ( !verifyTimeVolume( *ioobj, err ) )
+    {
+	report = QStringLiteral("GeoStat：%1").arg( err );
+	return false;
+    }
+
+    QElapsedTimer tm;
+    tm.start();
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    const int nz = grid.nz;
+    const int ntr = ninl*ncrl;
+    const size_t total = grid.total();
+    const double dt = (double)grid.dt;
+    const float nanf = std::numeric_limits<float>::quiet_NaN();
+    int nreal = std::max( 1, std::min( 32, prm.n_realizations ) );
+
+    //---- 趋势均值与先验标准差 -----------------------------------------
+    double trendSum = 0.0;
+    size_t trendCnt = 0;
+    for ( float lv : trend.ln_ai )
+    {
+	if ( !std::isfinite(lv) )
+	    continue;
+	const double aiv = std::exp( (double)lv );
+	if ( !std::isfinite(aiv) || aiv<=0.0 )
+	    continue;
+	trendSum += aiv;
+	trendCnt++;
+    }
+    if ( trendCnt<1 || trendSum<=0.0 )
+    {
+	report = QStringLiteral("GeoStat：趋势模型没有有效数值");
+	return false;
+    }
+    const double trendMean = trendSum/(double)trendCnt;
+    const double sigmaM = std::max( (double)prm.ai_std, 1e-6 )/trendMean;
+
+    //---- 读取地震到数组并统计（与 BLI 同口径） ------------------------
+    std::vector<float> d( total, 0.f );
+    std::vector<unsigned char> traceOk( (size_t)ntr, 0 );
+    double sumS = 0.0, sumS2 = 0.0;
+    size_t nS = 0;
+    {
+	SeisTrcReader rdr( mid, Seis::Vol );
+	rdr.forceFloatData();
+	if ( !rdr.prepareWork() )
+	{
+	    report = QStringLiteral("GeoStat：无法打开地震体读取器");
+	    return false;
+	}
+	SeisTrc trc;
+	while ( rdr.get(trc) )
+	{
+	    const BinID bid = trc.info().binID();
+	    const int di = bid.inl() - grid.inl0;
+	    const int dc = bid.crl() - grid.crl0;
+	    if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 )
+		continue;
+	    const int il = di/grid.inlstep;
+	    const int ic = dc/grid.crlstep;
+	    if ( il>=ninl || ic>=ncrl )
+		continue;
+	    const double st = trc.info().sampling_.start_;
+	    const double sdt = trc.info().sampling_.step_;
+	    if ( sdt<=0.0 )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    traceOk[(size_t)( il*ncrl + ic )] = 1;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		const double t = (double)grid.t0 + (double)k*dt;
+		const float v = sampleTrcAt( trc, t, st, sdt );
+		if ( std::isfinite(v) )
+		{
+		    d[base+k] = v;
+		    sumS += (double)v;
+		    sumS2 += (double)v*(double)v;
+		    nS++;
+		}
+		else
+		    d[base+k] = 0.f;
+	    }
+	}
+    }
+    if ( nS<1 )
+    {
+	report = QStringLiteral("GeoStat：地震体在网格内没有有效采样");
+	return false;
+    }
+    const double sMean = sumS/(double)nS;
+    double sVar = sumS2/(double)nS - sMean*sMean;
+    if ( sVar<0.0 ) sVar = 0.0;
+    const double seisStd = std::sqrt( sVar );
+    const double rmsSeis = std::sqrt( sumS2/(double)nS );
+    double sigmaD = (double)prm.noise_pct/100.0*seisStd;
+    const double sigmaFloor = 1e-6*std::max( 1.0, rmsSeis );
+    if ( sigmaD<sigmaFloor ) sigmaD = sigmaFloor;
+
+    //---- 目的层窗与有效掩膜（窗内有效，窗外输出 NaN 作为镶边） --------
+    int kt0 = 0, kt1 = nz-1;
+    if ( prm.target_top_ms>0.f )
+	kt0 = std::max( 0, std::min( nz-1,
+	    (int)std::llround( ( (double)prm.target_top_ms/1000.0 -
+				 (double)grid.t0 )/dt ) ) );
+    if ( prm.target_base_ms>0.f )
+	kt1 = std::max( 0, std::min( nz-1,
+	    (int)std::llround( ( (double)prm.target_base_ms/1000.0 -
+				 (double)grid.t0 )/dt ) ) );
+    if ( kt0>kt1 ) std::swap( kt0, kt1 );
+    const bool hasMask = !trend.valid.empty() && trend.valid.size()==total;
+    std::vector<unsigned char> valid( total, 0 );
+    size_t nValid = 0;
+    for ( int il=0; il<ninl; il++ )
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    for ( int k=kt0; k<=kt1; k++ )
+	    {
+		if ( hasMask && !trend.valid[base+k] )
+		    continue;
+		if ( !std::isfinite(trend.ln_ai[base+k]) )
+		    continue;
+		valid[base+k] = 1;
+		nValid++;
+	    }
+	}
+    if ( nValid<1 )
+    {
+	report = QStringLiteral("GeoStat：目的层内没有有效网格样点");
+	return false;
+    }
+
+    //---- 趋势基线（可选低通滤波，同 BLI 的 Filter Trends） -------------
+    std::vector<float> baseLn( total );
+    for ( size_t i=0; i<total; i++ )
+	baseLn[i] = std::isfinite(trend.ln_ai[i]) ? trend.ln_ai[i] : 0.f;
+    if ( prm.filter_trends )
+    {
+	std::vector<float> tmp;
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		lowPassTrace( &trend.ln_ai[base], nz, dt,
+			      (double)prm.cutoff_hz, tmp );
+		for ( int k=0; k<nz; k++ )
+		    baseLn[base+k] = tmp[(size_t)k];
+	    }
+    }
+
+    //---- 线性算子 ------------------------------------------------------
+    std::vector<double> G, A, B;
+    if ( !gsBuildOperators( nz, dt, wavelet, wavelet_shift, sigmaM, sigmaD,
+			    prm.vario, G, A, B ) )
+    {
+	report = QStringLiteral("GeoStat：线性反演算子构建失败（Cholesky 分解失败）");
+	return false;
+    }
+    std::vector<float> cTrace( total, 0.f );
+    for ( int il=0; il<ninl; il++ )
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    for ( int i=0; i<nz; i++ )
+	    {
+		double acc = 0.0;
+		const double* Ai = &A[(size_t)i*nz];
+		for ( int j=0; j<nz; j++ )
+		    acc += Ai[j]*(double)d[base+j];
+		cTrace[base+i] = (float)acc;
+	    }
+	}
+
+    //---- 井点观测：条件化 + PDF/相分类 ---------------------------------
+    struct GsObs
+    {
+	std::vector<int> il, ic, k;
+	std::vector<double> m;
+	std::vector<GsWellCol> cols;
+	std::vector<double> pdfTarget;
+	std::vector<double> aiTarget;
+	QStringList namesUsed;
+    } obs;
+    {
+	QStringList wnlist = prm.cond_wells;
+	if ( wnlist.isEmpty() )
+	    GeoDevInv::listWellNames( wnlist );
+	for ( const QString& wn : wnlist )
+	{
+	    WellAccess wa;
+	    QString werr;
+	    if ( !openWell( wn, wa, werr ) )
+		continue;
+	    const int il = (int)std::llround(
+		(double)( wa.inl - grid.inl0 )/(double)grid.inlstep );
+	    const int ic = (int)std::llround(
+		(double)( wa.crl - grid.crl0 )/(double)grid.crlstep );
+	    if ( il<0 || il>=ninl || ic<0 || ic>=ncrl )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    GsWellCol col;
+	    col.il = il;
+	    col.ic = ic;
+	    col.obsStart = (int)obs.k.size();
+	    for ( int k=0; k<nz; k++ )
+	    {
+		const double t = (double)grid.t0 + (double)k*dt;
+		if ( t < (double)wa.coverT0-1e-6 || t > (double)wa.coverT1+1e-6 )
+		    continue;
+		if ( hasMask && !trend.valid[base+k] )
+		    continue;
+		SampleVals sv;
+		sampleAt( wa, t, sv );
+		if ( !sv.aiOk || !std::isfinite( (double)sv.ai ) || sv.ai<=0.f )
+		    continue;
+		const double lv = (double)baseLn[base+k];
+		if ( !std::isfinite(lv) )
+		    continue;
+		const double mv = std::log( (double)sv.ai ) - lv;
+		if ( !std::isfinite(mv) || std::fabs(mv)>1.5 )
+		    continue;
+		// 条件化观测（全窗，作为镶边）
+		obs.il.push_back( il );
+		obs.ic.push_back( ic );
+		obs.k.push_back( k );
+		obs.m.push_back( mv );
+		// PDF / 砂体阈值取目的层内井点
+		if ( k>=kt0 && k<=kt1 )
+		{
+		    obs.pdfTarget.push_back( mv );
+		    obs.aiTarget.push_back( (double)sv.ai );
+		}
+	    }
+	    col.obsCount = (int)obs.k.size() - col.obsStart;
+	    if ( col.obsCount>0 )
+	    {
+		obs.cols.push_back( col );
+		obs.namesUsed << wn;
+	    }
+	}
+    }
+    const int nObs = (int)obs.k.size();
+    // 观测过多时按比例抽稀（控制 O(n^3) 求解）
+    std::vector<unsigned char> useObs( (size_t)nObs, 1 );
+    int nObsUse = nObs;
+    if ( nObs>1200 )
+    {
+	const double stride = (double)nObs/1200.0;
+	for ( int i=0; i<nObs; i++ )
+	{
+	    const bool keep = std::fabs( std::fmod( (double)i, stride ) )<1.0;
+	    useObs[(size_t)i] = keep ? 1 : 0;
+	    if ( !keep ) nObsUse--;
+	}
+	// 重建每列 obs 范围
+	int cursor = 0;
+	for ( GsWellCol& col : obs.cols )
+	{
+	    const int s0 = col.obsStart, s1 = col.obsStart + col.obsCount;
+	    int cnt = 0;
+	    for ( int i=s0; i<s1; i++ )
+		if ( useObs[(size_t)i] ) cnt++;
+	    col.obsStart = cursor;
+	    col.obsCount = cnt;
+	    cursor += cnt;
+	}
+    }
+    // PDF 统计
+    {
+	const std::vector<double>& src = obs.pdfTarget.empty()
+				  ? obs.m : obs.pdfTarget;
+	const int n = (int)src.size();
+	res.pdf_n = n;
+	if ( n>0 )
+	{
+	    double sum = 0.0;
+	    for ( double v : src ) sum += v;
+	    const double mean = sum/(double)n;
+	    double var = 0.0;
+	    for ( double v : src ) var += (v-mean)*(v-mean);
+	    res.pdf_mean = (float)mean;
+	    res.pdf_std = (float)std::sqrt( var/(double)std::max(1,n) );
+	}
+    }
+    if ( prm.sand_ai_cutoff>0.f )
+	res.sand_cutoff = prm.sand_ai_cutoff;
+    else if ( !obs.aiTarget.empty() )
+    {
+	std::vector<double> tmp = obs.aiTarget;
+	std::sort( tmp.begin(), tmp.end() );
+	res.sand_cutoff = (float)tmp[tmp.size()/2];
+    }
+    else
+	res.sand_cutoff = (float)trendMean;
+    {
+	double nlow = 0.0;
+	for ( double v : obs.aiTarget )
+	    if ( v < (double)res.sand_cutoff ) nlow += 1.0;
+	res.sand_cutoff = std::max( 1.f, res.sand_cutoff );
+	res.sand_prob_mean = 0.f;	// 之后用实现统计覆盖
+	res.wells_used = obs.namesUsed.size();
+	res.well_obs = nObsUse;
+	Q_UNUSED( nlow );
+    }
+
+    //---- 井点克里金条件化矩阵 ------------------------------------------
+    const double rz = std::max( 0.05, (double)prm.vario.range_v_ms/1000.0/dt );
+    const double ril = std::max( 0.05, (double)prm.vario.range_inl_tr );
+    const double rcrl = std::max( 0.05, (double)prm.vario.range_crl_tr );
+    const double expF = clampD( prm.vario.exp_frac, 0.0, 1.0 );
+    const double nugF = clampD( prm.vario.nugget_frac, 0.0, 0.95 );
+    const double obsReg = 0.02;	// 测井观测噪声（相对先验方差）
+    std::vector<double> krigL;
+    bool krigOk = prm.condition_wells && nObsUse>0 && nObsUse<=1200;
+    std::vector<int> obsMap;	// compact obs -> original index
+    if ( krigOk )
+    {
+	obsMap.reserve( (size_t)nObsUse );
+	std::vector<int> oil, oic, okk;
+	std::vector<double> om;
+	oil.reserve( (size_t)nObsUse );
+	oic.reserve( (size_t)nObsUse );
+	okk.reserve( (size_t)nObsUse );
+	om.reserve( (size_t)nObsUse );
+	for ( int i=0; i<nObs; i++ )
+	{
+	    if ( !useObs[(size_t)i] ) continue;
+	    obsMap.push_back( i );
+	    oil.push_back( obs.il[(size_t)i] );
+	    oic.push_back( obs.ic[(size_t)i] );
+	    okk.push_back( obs.k[(size_t)i] );
+	    om.push_back( obs.m[(size_t)i] );
+	}
+	krigL.assign( (size_t)nObsUse*(size_t)nObsUse, 0.0 );
+	for ( int i=0; i<nObsUse; i++ )
+	    for ( int j=0; j<=i; j++ )
+	    {
+		const double c = (1.0-nugF)
+		    *gsCorr1D( std::abs( oil[i]-oil[j] ), ril, expF )
+		    *gsCorr1D( std::abs( oic[i]-oic[j] ), rcrl, expF )
+		    *gsCorr1D( std::abs( okk[i]-okk[j] ), rz, expF );
+		double v = c;
+		if ( i==j ) v += nugF + obsReg;
+		krigL[(size_t)i*nObsUse + j] = v;
+		krigL[(size_t)j*nObsUse + i] = v;
+	    }
+	if ( !choleskyFactor( nObsUse, krigL ) )
+	    krigOk = false;
+    }
+
+    //---- 生成多实现 ----------------------------------------------------
+    const size_t targetStride = (size_t)nz;
+    std::vector<std::vector<float>> aiReal( (size_t)nreal );
+    std::vector<float> rankScore( (size_t)nreal, 0.f );
+    std::vector<float> rankResid( (size_t)nreal, 0.f );
+    std::vector<float> rankSand( (size_t)nreal, 0.f );
+    std::vector<double> synAcc( (size_t)targetStride, 0.0 );
+    double sumSynPct = 0.0, sumResPct = 0.0, sumCorr = 0.0;
+    int rankBest = 0;
+    double bestScore = -1e300;
+    std::vector<float> field, tmpSyn( (size_t)nz ), tmpRes( (size_t)nz );
+    std::vector<float> tmpWav( (size_t)nz );
+    std::vector<double> workW( (size_t)nObsUse, 0.0 );
+    std::vector<double> workB( (size_t)targetStride, 0.0 );
+    std::vector<double> pdfSortedZ;
+    if ( res.pdf_n>=16 )
+    {
+	std::vector<double> raw = obs.pdfTarget.empty()
+				  ? obs.m : obs.pdfTarget;
+	std::sort( raw.begin(), raw.end() );
+	double sm = 0.0;
+	for ( double v : raw ) sm += v;
+	const double mean = sm/(double)raw.size();
+	double vr = 0.0;
+	for ( double v : raw ) vr += (v-mean)*(v-mean);
+	const double sd = std::sqrt( vr/(double)raw.size() );
+	const double invsd = 1.0/std::max( 1e-9, sd );
+	pdfSortedZ.resize( raw.size() );
+	for ( size_t i=0; i<raw.size(); i++ )
+	    pdfSortedZ[i] = ( raw[i]-mean )*invsd;
+    }
+
+    for ( int r=0; r<nreal; r++ )
+    {
+	GsRng rng( (unsigned long long)prm.seed*1000003ull +
+		   (unsigned long long)r*7919ull + 17ull );
+	gsGenerateField( field, ninl, ncrl, nz, dt, prm.vario, rng );
+	for ( size_t i=0; i<total; i++ )
+	    field[i] = (float)( sigmaM*(double)field[i] );
+
+	// 逐道贝叶斯线性地震条件化：m ← B·m + A·d
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		    continue;
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		for ( int i=0; i<nz; i++ )
+		{
+		    double acc = (double)cTrace[base+i];
+		    const double* Bi = &B[(size_t)i*nz];
+		    for ( int j=0; j<nz; j++ )
+			acc += Bi[j]*(double)field[base+j];
+		    workB[(size_t)i] = acc;
+		}
+		for ( int i=0; i<nz; i++ )
+		    field[base+i] = (float)std::max( -1.0, std::min( 1.0,
+						workB[(size_t)i] ) );
+	    }
+
+	// 井点简单克里金校正
+	if ( krigOk )
+	{
+	    const int nobs = nObsUse;
+	    for ( int i=0; i<nobs; i++ )
+	    {
+		const int oi = obsMap[(size_t)i];
+		const size_t base = (size_t)( obs.il[(size_t)oi]*ncrl +
+					      obs.ic[(size_t)oi] )*(size_t)nz;
+		const double pred = (double)field[base + obs.k[(size_t)oi]];
+		workW[(size_t)i] = obs.m[(size_t)oi] - pred;
+	    }
+	    std::vector<double> rhs = workW;
+	    choleskySolve( nobs, krigL, rhs.data(), workW.data() );
+	    std::vector<double> wz( (size_t)nz ), gw( (size_t)nz );
+	    for ( const GsWellCol& col : obs.cols )
+	    {
+		if ( col.obsCount<=0 ) continue;
+		std::fill( wz.begin(), wz.end(), 0.0 );
+		for ( int q=0; q<col.obsCount; q++ )
+		{
+		    const int idx = col.obsStart + q;
+		    if ( idx<0 || idx>=nobs ) continue;
+		    const int oi = obsMap[(size_t)idx];
+		    wz[(size_t)obs.k[(size_t)oi]] += workW[(size_t)idx];
+		}
+		for ( int k=0; k<nz; k++ )
+		{
+		    double acc = 0.0;
+		    for ( int kp=0; kp<nz; kp++ )
+			if ( wz[(size_t)kp]!=0.0 )
+			    acc += wz[(size_t)kp]*
+				gsCorr1D( std::abs(k-kp), rz, expF );
+		    gw[(size_t)k] = (1.0-nugF)*acc;
+		}
+		for ( int il=0; il<ninl; il++ )
+		{
+		    const double c1 = gsCorr1D( std::abs(il-col.il), ril, expF );
+		    if ( c1<1e-6 ) continue;
+		    for ( int ic=0; ic<ncrl; ic++ )
+		    {
+			const double c2 = gsCorr1D( std::abs(ic-col.ic), rcrl, expF );
+			const double lat = c1*c2;
+			if ( lat<1e-7 ) continue;
+			const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+			for ( int k=0; k<nz; k++ )
+			    field[base+k] += (float)( lat*gw[(size_t)k] );
+		    }
+		}
+	    }
+	}
+
+	// 可选：按井点 PDF 做分位数映射（秩保持；标准化形状 × σ_m 保持尺度）
+	if ( prm.use_pdf_transform && pdfSortedZ.size()>=16 )
+	{
+	    const int np = (int)pdfSortedZ.size();
+	    const double invSqrt2 = 0.70710678118654752;
+	    for ( size_t idx=0; idx<total; idx++ )
+	    {
+		if ( !valid[idx] ) continue;
+		const double z = clampD( (double)field[idx]/std::max(1e-9,sigmaM),
+					 -4.0, 4.0 );
+		double p = 0.5*std::erfc( -z*invSqrt2 );
+		p = clampD( p, 0.5/(double)np, 1.0-0.5/(double)np );
+		const double pos = p*(double)(np-1);
+		const int i0 = std::min( np-2, (int)std::floor(pos) );
+		const double fr = pos-(double)i0;
+		const double qv = pdfSortedZ[(size_t)i0]*(1.0-fr) +
+				  pdfSortedZ[(size_t)std::min(np-1,i0+1)]*fr;
+		field[idx] = (float)( sigmaM*qv );
+	    }
+	}
+
+	// 井点条件化/PDF 后再次进行逐道地震条件化：在地震拟合与井点约束之间折中
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		    continue;
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		for ( int i=0; i<nz; i++ )
+		{
+		    double acc = (double)cTrace[base+i];
+		    const double* Bi = &B[(size_t)i*nz];
+		    for ( int j=0; j<nz; j++ )
+			acc += Bi[j]*(double)field[base+j];
+		    workB[(size_t)i] = acc;
+		}
+		for ( int i=0; i<nz; i++ )
+		    field[base+i] = (float)std::max( -1.0, std::min( 1.0,
+						workB[(size_t)i] ) );
+	    }
+
+	// 生成 AI 与逐道统计
+	aiReal[(size_t)r].assign( total, nanf );
+	double sumSeis2=0.0, sumSyn2=0.0, sumRes2=0.0;
+	size_t nStat=0;
+	double corrSum=0.0;
+	int corrN=0;
+	long sandCnt=0, sandTot=0;
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		    continue;
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		// 合成地震与残差（G·m）
+		for ( int i=0; i<nz; i++ )
+		{
+		    double acc = 0.0;
+		    const double* Gi = &G[(size_t)i*nz];
+		    for ( int j=0; j<nz; j++ )
+			acc += Gi[j]*(double)field[base+j];
+		    tmpSyn[(size_t)i] = (float)acc;
+		    tmpRes[(size_t)i] = d[base+i]-(float)acc;
+		}
+		double td=0.0, ts=0.0;
+		int ntc=0;
+		for ( int k=0; k<nz; k++ )
+		{
+		    if ( !valid[base+k] ) continue;
+		    const double mfin = clampD( (double)field[base+k], -0.8, 0.8 );
+		    const double treAI = std::exp( clampD(
+			(double)baseLn[base+k], -30.0, 40.0 ) );
+		    double aiv = treAI*std::exp( mfin );
+		    if ( !std::isfinite(aiv) || aiv<=0.0 )
+			aiv = treAI;
+		    if ( prm.ai_min_limit>0.f || prm.ai_max_limit>0.f )
+		    {
+			const double lo = prm.ai_min_limit>0.f ?
+					  (double)prm.ai_min_limit : 0.0;
+			const double hi = prm.ai_max_limit>0.f ?
+					  (double)prm.ai_max_limit : 1e30;
+			aiv = clampD( aiv, lo, hi );
+		    }
+		    aiReal[(size_t)r][base+k] = (float)aiv;
+		    const float sv = tmpSyn[(size_t)k];
+		    const float rv = tmpRes[(size_t)k];
+		    const float dv = d[base+k];
+		    sumSeis2 += (double)dv*(double)dv;
+		    sumSyn2 += (double)sv*(double)sv;
+		    sumRes2 += (double)rv*(double)rv;
+		    nStat++;
+		    if ( aiv < (double)res.sand_cutoff ) sandCnt++;
+		    sandTot++;
+		    td += (double)dv;
+		    ts += (double)sv;
+		    ntc++;
+		}
+		if ( ntc>=8 )
+		{
+		    const double md=td/(double)ntc, ms=ts/(double)ntc;
+		    double vd=0.0, vs=0.0, cv=0.0;
+		    for ( int k=0; k<nz; k++ )
+		    {
+			if ( !valid[base+k] ) continue;
+			const double dd = (double)d[base+k]-md;
+			const double ss = (double)tmpSyn[(size_t)k]-ms;
+			vd += dd*dd; vs += ss*ss; cv += dd*ss;
+		    }
+		    if ( vd>1e-18 && vs>1e-18 )
+		    {
+			corrSum += cv/std::sqrt( vd*vs );
+			corrN++;
+		    }
+		}
+	    }
+	if ( nStat<1 ) continue;
+	const double seisRms2 = sumSeis2/(double)nStat;
+	const double synPct = 100.0*std::sqrt( sumSyn2/(double)nStat )/
+			      std::max( 1e-9, std::sqrt(seisRms2) );
+	const double residPct = 100.0*std::sqrt( sumRes2/(double)nStat )/
+				std::max( 1e-9, std::sqrt(seisRms2) );
+	const double corr = corrN>0 ? corrSum/(double)corrN : 0.0;
+	rankScore[(size_t)r] = (float)corr;
+	rankResid[(size_t)r] = (float)residPct;
+	rankSand[(size_t)r] = sandTot>0 ?
+			      (float)(100.0*(double)sandCnt/(double)sandTot) : 0.f;
+	sumSynPct += synPct;
+	sumResPct += residPct;
+	sumCorr += corr;
+	if ( corr>bestScore || rankBest<0 )
+	{
+	    bestScore = corr;
+	    rankBest = r;
+	}
+	if ( progress )
+	    progress( r+1, nreal );
+    }
+
+    //---- 统计体：均值/标准差/P10/P50/P90/砂体概率 ---------------------
+    res.n_realizations = nreal;
+    res.mean_ai.assign( total, nanf );
+    res.std_ai.assign( total, nanf );
+    res.p10.assign( total, nanf );
+    res.p50.assign( total, nanf );
+    res.p90.assign( total, nanf );
+    res.sand_prob.assign( total, nanf );
+    double meanSum = 0.0, stdSum = 0.0, p10Sum = 0.0, p50Sum = 0.0,
+	   p90Sum = 0.0, spSum = 0.0;
+    size_t statN = 0;
+    std::vector<float> vals( (size_t)nreal );
+    for ( size_t idx=0; idx<total; idx++ )
+    {
+	if ( !valid[idx] )
+	    continue;
+	int n = 0;
+	for ( int r=0; r<nreal; r++ )
+	{
+	    const float v = aiReal[(size_t)r][idx];
+	    if ( std::isfinite(v) )
+		vals[(size_t)n++] = v;
+	}
+	if ( n<1 ) continue;
+	std::sort( vals.begin(), vals.begin()+n );
+	double mean = 0.0;
+	for ( int i=0; i<n; i++ ) mean += (double)vals[(size_t)i];
+	mean /= (double)n;
+	double var = 0.0;
+	for ( int i=0; i<n; i++ )
+	{
+	    const double dv = (double)vals[(size_t)i]-mean;
+	    var += dv*dv;
+	}
+	const double sd = std::sqrt( var/(double)n );
+	auto pct = [&]( double p )
+	{
+	    const double pos = p*(double)(n-1);
+	    const int i0 = std::min( n-1, (int)std::floor(pos) );
+	    const int i1 = std::min( n-1, i0+1 );
+	    const double fr = pos-(double)i0;
+	    return (double)vals[(size_t)i0]*(1.0-fr) +
+		   (double)vals[(size_t)i1]*fr;
+	};
+	const double p10 = pct( 0.10 ), p50 = pct( 0.50 ), p90 = pct( 0.90 );
+	int sc = 0;
+	for ( int i=0; i<n; i++ )
+	    if ( (double)vals[(size_t)i] < (double)res.sand_cutoff ) sc++;
+	const double sp = (double)sc/(double)n;
+	res.mean_ai[idx] = (float)mean;
+	res.std_ai[idx] = (float)sd;
+	res.p10[idx] = (float)p10;
+	res.p50[idx] = (float)p50;
+	res.p90[idx] = (float)p90;
+	res.sand_prob[idx] = (float)sp;
+	meanSum += mean; stdSum += sd;
+	p10Sum += p10; p50Sum += p50; p90Sum += p90; spSum += sp;
+	statN++;
+    }
+    res.sand_prob_mean = statN>0 ? (float)( spSum/(double)statN ) : 0.f;
+
+    //---- Best 实现及其合成/残差 ---------------------------------------
+    res.best_ai = aiReal[(size_t)rankBest];
+    res.best_synthetic.assign( total, 0.f );
+    res.best_residual.assign( total, 0.f );
+    {
+	const std::vector<float>& bai = res.best_ai;
+	for ( int il=0; il<ninl; il++ )
+	    for ( int ic=0; ic<ncrl; ic++ )
+	    {
+		if ( !traceOk[(size_t)( il*ncrl + ic )] )
+		    continue;
+		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		std::vector<float> mm( (size_t)nz, 0.f );
+		for ( int k=0; k<nz; k++ )
+		{
+		    if ( valid[base+k] )
+			mm[(size_t)k] = (float)( std::log(
+			    std::max( 1.0, (double)bai[base+k] ) ) -
+			    (double)baseLn[base+k] );
+		}
+		for ( int i=0; i<nz; i++ )
+		{
+		    double acc = 0.0;
+		    const double* Gi = &G[(size_t)i*nz];
+		    for ( int j=0; j<nz; j++ )
+			acc += Gi[j]*(double)mm[(size_t)j];
+		    res.best_synthetic[base+i] = (float)acc;
+		    res.best_residual[base+i] = d[base+i]-(float)acc;
+		}
+	    }
+    }
+
+    //---- Ranking 排序 --------------------------------------------------
+    res.ranking.resize( (size_t)nreal );
+    for ( int r=0; r<nreal; r++ )
+	res.ranking[(size_t)r] = r;
+    std::sort( res.ranking.begin(), res.ranking.end(),
+	       [&]( int a, int b )
+	       {
+		   if ( rankScore[(size_t)a] != rankScore[(size_t)b] )
+		       return rankScore[(size_t)a] > rankScore[(size_t)b];
+		   return rankResid[(size_t)a] < rankResid[(size_t)b];
+	       } );
+    res.rank_scores = rankScore;
+    res.rank_resid_pct = rankResid;
+    res.rank_sand_frac = rankSand;
+
+    //---- 井点质控（与 BLI 同口径，使用平均 AI） ------------------------
+    double wellCorr = 0.0, wellRmse = 0.0;
+    int wellN = 0;
+    if ( tie && tie->ok && !tie->ai.empty() && tie->dt>0.f )
+    {
+	const int bil = std::max( 0, std::min( ninl-1,
+	    (int)std::llround( (double)(tie->inl - grid.inl0) /
+			       (double)grid.inlstep ) ) );
+	const int bic = std::max( 0, std::min( ncrl-1,
+	    (int)std::llround( (double)(tie->crl - grid.crl0) /
+			       (double)grid.crlstep ) ) );
+	const size_t base = (size_t)( bil*ncrl + bic )*(size_t)nz;
+	const int tnz = (int)tie->ai.size();
+	const double tTie0 = tie->time.empty() ? 0.0 : (double)tie->time[0];
+	const double tTieDt = (double)tie->dt;
+	std::vector<double> xv, yv;
+	for ( int k=0; k<nz; k++ )
+	{
+	    if ( !valid[base+k] ) continue;
+	    const double t = (double)grid.t0 + (double)k*dt;
+	    const double pos = (t - tTie0)/tTieDt;
+	    if ( pos<0.0 || pos>(double)(tnz-1) ) continue;
+	    const int i0 = std::min( tnz-1, (int)std::floor(pos) );
+	    const int i1 = std::min( tnz-1, i0+1 );
+	    const double fr = pos-(double)i0;
+	    const double wv = (double)tie->ai[i0]*(1.0-fr) +
+			      (double)tie->ai[i1]*fr;
+	    if ( wv<=0.0 ) continue;
+	    xv.push_back( (double)res.mean_ai[base+k] );
+	    yv.push_back( wv );
+	}
+	const int n = (int)xv.size();
+	if ( n>=8 )
+	{
+	    double sx=0, sy=0, sxx=0, syy=0, sxy=0;
+	    for ( int i=0; i<n; i++ )
+	    {
+		sx += xv[i]; sy += yv[i];
+		sxx += xv[i]*xv[i]; syy += yv[i]*yv[i];
+		sxy += xv[i]*yv[i];
+	    }
+	    const double vx = sxx-sx*sx/(double)n;
+	    const double vy = syy-sy*sy/(double)n;
+	    if ( vx>0.0 && vy>0.0 )
+		wellCorr = (sxy-sx*sy/(double)n)/std::sqrt( vx*vy );
+	    double mse = 0.0;
+	    for ( int i=0; i<n; i++ )
+	    {
+		const double rel = (xv[i]-yv[i])/yv[i];
+		mse += rel*rel;
+	    }
+	    wellRmse = std::sqrt( mse/(double)n )*100.0;
+	    wellN = n;
+	}
+    }
+    res.well_corr = wellCorr;
+    res.well_rmse = wellRmse;
+    res.well_n = wellN;
+
+    res.syn_pct = nreal>0 ? sumSynPct/(double)nreal : 0.0;
+    res.resid_pct = nreal>0 ? sumResPct/(double)nreal : 0.0;
+    res.trace_corr = nreal>0 ? sumCorr/(double)nreal : 0.0;
+    res.elapsed_s = tm.elapsed()/1000.0;
+    res.ok = true;
+
+    //---- 实验变差函数（垂向，井点样本）与模型对比 ---------------------
+    QString varioLine;
+    if ( krigOk && !obs.cols.empty() )
+    {
+	const int maxLag = std::min( nz-1, std::max( 4, (int)std::llround( 3.0*rz ) ) );
+	QStringList parts;
+	for ( int lag=1; lag<=maxLag; lag++ )
+	{
+	    double sum = 0.0;
+	    int cnt = 0;
+	    for ( const GsWellCol& col : obs.cols )
+	    {
+		for ( int q1=0; q1<col.obsCount; q1++ )
+		{
+		    const int i1 = col.obsStart + q1;
+		    if ( i1<0 || i1>=nObsUse ) continue;
+		    const int o1 = obsMap[(size_t)i1];
+		    for ( int q2=q1+1; q2<col.obsCount; q2++ )
+		    {
+			const int i2 = col.obsStart + q2;
+			if ( i2<0 || i2>=nObsUse ) continue;
+			const int o2 = obsMap[(size_t)i2];
+			if ( obs.k[(size_t)o2]-obs.k[(size_t)o1] != lag )
+			    continue;
+			const double dm = obs.m[(size_t)o2]-obs.m[(size_t)o1];
+			sum += dm*dm;
+			cnt++;
+		    }
+		}
+	    }
+	    if ( cnt<8 ) continue;
+	    const double gExp = 0.5*sum/(double)cnt;
+	    const double gMod = sigmaM*sigmaM*(1.0-nugF)*
+		(1.0-gsCorr1D( lag, rz, expF ));
+	    parts << QStringLiteral("lag %1 ms: 实验 %2 / 模型 %3")
+		    .arg( (double)lag*dt*1000.0, 0, 'f', 1 )
+		    .arg( gExp, 0, 'g', 4 )
+		    .arg( gMod, 0, 'g', 4 );
+	    if ( parts.size()>=5 ) break;
+	}
+	if ( !parts.isEmpty() )
+	    varioLine = QStringLiteral("  实验变差函数（m²，井点对）：") +
+			parts.join( QStringLiteral("；") ) + QStringLiteral("\n");
+    }
+
+    //---- 报告 ----------------------------------------------------------
+    QString rpt;
+    rpt += QStringLiteral("地质统计学反演结果（StatMod MC 风格 · 线性高斯多实现）\n");
+    rpt += QStringLiteral("  算法：3D 可分离 Gaussian+Exponential+Nugget 变差函数先验；"
+			  "逐道贝叶斯线性地震条件化（与 BLI 同 G/K/A 算子）；"
+			  "井点简单克里金条件化；多实现统计与 Ranking\n");
+    rpt += QStringLiteral("  变差函数：垂向变程 %1 ms（%2 样点），Inline 变程 %3 道，"
+			  "Xline 变程 %4 道，指数占比 %5，块金占比 %6\n")
+		.arg( (double)prm.vario.range_v_ms, 0, 'f', 1 )
+		.arg( rz, 0, 'f', 2 )
+		.arg( (double)prm.vario.range_inl_tr, 0, 'f', 1 )
+		.arg( (double)prm.vario.range_crl_tr, 0, 'f', 1 )
+		.arg( expF, 0, 'f', 2 )
+		.arg( nugF, 0, 'f', 2 );
+    if ( !varioLine.isEmpty() )
+	rpt += varioLine;
+    rpt += QStringLiteral("  先验/噪声：AI 标准差 %1（趋势均值 %2e6 → σ_m=%3），"
+			  "噪声水平 %4%（地震 std %5 → σ_d %6）\n")
+		.arg( (double)prm.ai_std, 0, 'f', 1 )
+		.arg( trendMean/1e6, 0, 'f', 3 )
+		.arg( sigmaM, 0, 'f', 5 )
+		.arg( (double)prm.noise_pct, 0, 'f', 2 )
+		.arg( seisStd, 0, 'f', 1 )
+		.arg( sigmaD, 0, 'f', 1 );
+    rpt += QStringLiteral("  PDF/相：井点样本 %1（目标层），ln(AI/趋势) 均值 %2，"
+			  "标准差 %3；砂体 AI 阈值 %4e6，井点低阻比例（PDF 样本）"
+			  "由实现统计反映\n")
+		.arg( res.pdf_n )
+		.arg( (double)res.pdf_mean, 0, 'f', 4 )
+		.arg( (double)res.pdf_std, 0, 'f', 4 )
+		.arg( (double)res.sand_cutoff/1e6, 0, 'f', 3 );
+    rpt += QStringLiteral("  PDF 分位数映射：%1；硬约束 AI：[%2, %3]e6；"
+			  "目的层时间窗 %4~%5 ms（目的层样点 %6 / 网格 %7）\n")
+		.arg( prm.use_pdf_transform ? QStringLiteral("开")
+					    : QStringLiteral("关") )
+		.arg( prm.ai_min_limit>0.f ?
+		      (double)prm.ai_min_limit/1e6 : -1.0, 0, 'f', 2 )
+		.arg( prm.ai_max_limit>0.f ?
+		      (double)prm.ai_max_limit/1e6 : -1.0, 0, 'f', 2 )
+		.arg( (double)grid.t0*1000.0 + kt0*dt*1000.0, 0, 'f', 1 )
+		.arg( (double)grid.t0*1000.0 + kt1*dt*1000.0, 0, 'f', 1 )
+		.arg( (qlonglong)nValid ).arg( (qulonglong)total );
+    rpt += QStringLiteral("  实现数：%1（请求 %2，上限 32）；随机种子 %3；"
+			  "井点条件化：%4（%5 井，观测 %6，正则 %7）\n")
+		.arg( nreal ).arg( prm.n_realizations )
+		.arg( (qulonglong)prm.seed )
+		.arg( krigOk ? QStringLiteral("开") : QStringLiteral("关") )
+		.arg( obs.namesUsed.isEmpty() ?
+		      QStringLiteral("无") : obs.namesUsed.join(QStringLiteral(",")) )
+		.arg( nObsUse ).arg( obsReg, 0, 'f', 2 );
+    rpt += QStringLiteral("  Ranking（按合成-地震逐道相关降序）：\n");
+    const int nshow = std::min( nreal, 12 );
+    for ( int q=0; q<nshow; q++ )
+    {
+	const int r = res.ranking[(size_t)q];
+	rpt += QStringLiteral("    第%1名 实现#%2：逐道相关 %3，残差/地震 %4%，砂体比例 %5%\n")
+		.arg( q+1 ).arg( r )
+		.arg( (double)res.rank_scores[(size_t)r], 0, 'f', 4 )
+		.arg( (double)res.rank_resid_pct[(size_t)r], 0, 'f', 2 )
+		.arg( (double)res.rank_sand_frac[(size_t)r], 0, 'f', 2 );
+    }
+    rpt += QStringLiteral("    最佳实现：#%1（相关 %2，残差 %3%）；"
+			  "多实现平均：合成/地震 %4%，残差/地震 %5%，逐道相关 %6\n")
+		.arg( res.ranking.empty() ? 0 : res.ranking[0] )
+		.arg( res.ranking.empty() ? 0.f :
+		      res.rank_scores[(size_t)res.ranking[0]], 0, 'f', 4 )
+		.arg( res.ranking.empty() ? 0.f :
+		      res.rank_resid_pct[(size_t)res.ranking[0]], 0, 'f', 2 )
+		.arg( res.syn_pct, 0, 'f', 2 )
+		.arg( res.resid_pct, 0, 'f', 2 )
+		.arg( res.trace_corr, 0, 'f', 4 );
+    if ( statN>0 )
+	rpt += QStringLiteral("  统计体（目的层 %1 样点）：平均 AI 均值 %2e6；"
+			      "AI 标准差均值 %3e6；P10/P50/P90 均值 %4/%5/%6e6；"
+			      "砂体概率均值 %7%\n")
+		.arg( (qlonglong)statN )
+		.arg( meanSum/(double)statN/1e6, 0, 'f', 3 )
+		.arg( stdSum/(double)statN/1e6, 0, 'f', 3 )
+		.arg( p10Sum/(double)statN/1e6, 0, 'f', 3 )
+		.arg( p50Sum/(double)statN/1e6, 0, 'f', 3 )
+		.arg( p90Sum/(double)statN/1e6, 0, 'f', 3 )
+		.arg( (double)res.sand_prob_mean*100.0, 0, 'f', 2 );
+    if ( wellN>=8 )
+	rpt += QStringLiteral("  井点质控（平均 AI vs 测井，井 %1）：r=%2，相对 RMSE %3%，%4 样点\n")
+		.arg( tie->name )
+		.arg( wellCorr, 0, 'f', 4 )
+		.arg( wellRmse, 0, 'f', 2 )
+		.arg( wellN );
+    else
+	rpt += QStringLiteral("  井点质控：未提供标定井或有效样点不足\n");
+    rpt += QStringLiteral("  网格：inline %1..%2 step %3 (%4)，xline %5..%6 step %7 (%8)，"
+			  "z %9 样点 dt=%10 ms，共 %11 道\n")
+		.arg( grid.inl0 ).arg( grid.inl1 ).arg( grid.inlstep ).arg( ninl )
+		.arg( grid.crl0 ).arg( grid.crl1 ).arg( grid.crlstep ).arg( ncrl )
+		.arg( nz ).arg( grid.dt*1000.f, 0, 'f', 2 )
+		.arg( ninl*ncrl );
+    rpt += QStringLiteral("  耗时：%1 s\n").arg( res.elapsed_s, 0, 'f', 2 );
+    report = rpt;
+    return true;
+}
+
+
 bool GeoDevInv::runInversion( const QString& seikey, const Grid3D& grid,
 			      const std::vector<float>& wavelet,
 			      int wavelet_shift,

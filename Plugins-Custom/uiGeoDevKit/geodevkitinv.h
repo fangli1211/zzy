@@ -171,6 +171,80 @@ bool	loadWaveletFile( const QString& fn, float grid_dt,
 			 std::vector<float>& wavelet, int& shift,
 			 QString& report );
 
+/*================ 地质统计学反演（StatMod MC 风格） ====================
+
+  线性高斯近似的最小可用实现：
+    - PDF：从井点 ln(AI) 残差（相对趋势）拟合分布直方图/统计量，
+      按阻抗阈值划分砂/泥两相；可选分位数映射把实现的边际分布对齐井点 PDF；
+    - 变差函数：空间可分离的 Gaussian + Exponential + Nugget 组合，
+      支持垂向变程(ms)、Inline/Xline 横向变程(道)、各向异性与块金；
+    - 分层/镶边：目的层时间窗可选，窗外网格作为 TopPad/BasePad 参与模拟，
+      概率体仅输出目的层有效样点；
+    - 多实现：3D 谱模拟生成先验实现 → 逐道贝叶斯线性地震条件化
+      （与 BLI 同一 G/K/A 算子）→ 井点克里金条件化；
+    - 统计体：平均 AI、AI 标准差、P10/P50/P90、砂体概率、最佳实现；
+    - Ranking：按合成-地震逐道相关对实现排序并给出选取结果。
+  说明：这是确定性 BLI 的随机化推广，不是完整非线性 MCMC/相控模拟；
+  输出统计用于不确定性表达与薄层概率识别。 */
+struct GeoStatVariogram
+{
+    float	range_v_ms = 20.f;	// 垂向相关距离（变程，ms）
+    float	range_inl_tr = 8.f;	// Inline 方向横向变程（网格道数）
+    float	range_crl_tr = 8.f;	// Xline 方向横向变程（网格道数）
+    float	exp_frac = 0.f;		// 0=Gaussian，1=Exponential（组合占比）
+    float	nugget_frac = 0.05f;	// 块金占比 (0..1)
+};
+
+struct GeoStatParams
+{
+    GeoStatVariogram vario;
+    float	ai_std = 150000.f;	// 先验 AI 标准差（与趋势同量纲）
+    float	noise_pct = 20.f;	// 地震噪声水平（% 地震标准差）
+    float	cutoff_hz = 8.f;		// 趋势低通截止（filter_trends 时）
+    bool	filter_trends = false;
+    bool	preserve_low_freq = false;
+    int		n_realizations = 8;	// 实现数（建议 4~16）
+    unsigned	seed = 20261215u;	// 随机种子
+    float	sand_ai_cutoff = 0.f;	// 砂体 AI 阈值；<=0 自动取井点 AI 中位数
+    float	target_top_ms = 0.f;	// 目的层顶（0=网格起点）
+    float	target_base_ms = 0.f;	// 目的层底（0=网格终点）
+    float	ai_min_limit = 0.f;	// 硬约束 AI 下限（<=0 关闭）
+    float	ai_max_limit = 0.f;	// 硬约束 AI 上限（<=0 关闭）
+    bool	use_pdf_transform = false; // 分位数映射到井点 PDF
+    bool	condition_wells = true;	// 井点克里金条件化
+    QStringList cond_wells;		// 条件化井名；空=全部井
+};
+
+struct GeoStatResult
+{
+    bool	ok = false;
+    Grid3D	grid;
+    int		n_realizations = 0;
+    std::vector<float>	mean_ai, std_ai, p10, p50, p90, sand_prob;
+    std::vector<float>	best_ai, best_residual, best_synthetic;
+    float	sand_cutoff = 0.f;
+    float	sand_prob_mean = 0.f;
+    float	pdf_mean = 0.f, pdf_std = 0.f;
+    int		pdf_n = 0;
+    int		wells_used = 0, well_obs = 0;
+    double	well_corr = 0.0, well_rmse = 0.0;
+    int		well_n = 0;
+    double	syn_pct = 0.0, resid_pct = 0.0, trace_corr = 0.0;
+    double	elapsed_s = 0.0;
+    std::vector<int>	ranking;		// best -> worst realization index
+    std::vector<float>	rank_scores;		// trace corr per realization
+    std::vector<float>	rank_resid_pct;		// residual % per realization
+    std::vector<float>	rank_sand_frac;		// mean sand prob per realization
+};
+
+/*! 地质统计学反演（StatMod 风格多实现 + 概率体）。 */
+bool	runGeoStatInversion( const QString& seikey, const Grid3D& grid,
+		      const std::vector<float>& wavelet, int wavelet_shift,
+		      const LowFreqModel& trend, const GeoStatParams& prm,
+		      const WellProfile* tie,
+	      GeoStatResult& res, QString& report,
+	      const std::function<void(int,int)>& progress = {} );
+
 /*! 外部数据快速导入（Jason North Sea 实例验收用）：把已解译/已转为
     float32 的地震道集与井轨迹/时深/测井写入当前工区（CBVS + Well）。 */
 bool	importJasonSeismic( const QString& dir, const QString& cubename,

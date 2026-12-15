@@ -32,6 +32,7 @@ ________________________________________________________________________
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPen>
@@ -318,6 +319,8 @@ void uiGeoDevKitInvDlg::buildUI()
     algcombo_->addItem( QStringLiteral("频域 Wiener 正则化（自研）") );
     algcombo_->addItem( QStringLiteral(
 	"贝叶斯线性反演 BLI（复刻 LTrace Acoustic）") );
+    algcombo_->addItem( QStringLiteral(
+	"地质统计学反演 GeoStat（StatMod 风格：变差函数+多实现+概率体）") );
     algcombo_->setToolTip( QStringLiteral(
 	"BLI：以趋势体为先验均值、AI 标准差与垂向相关距离构造高斯先验协方差，"
 	"按噪声水平线性反演 ln(AI) 扰动，输出 Ip / 残差 / 合成地震 / 相对 AI。" ) );
@@ -424,6 +427,101 @@ void uiGeoDevKitInvDlg::buildUI()
     fb->addRow( QStringLiteral("输出体:"), foutl );
     ll->addWidget( gb );
 
+    // ③C 地质统计学反演参数（StatMod MC 风格）
+    QGroupBox* gg = new QGroupBox( QStringLiteral(
+	"③C 地质统计学反演（StatMod 风格：PDF/变差函数/多实现/概率体）" ) );
+    QFormLayout* fg = new QFormLayout( gg );
+    gs_vrange_ = new QDoubleSpinBox;
+    gs_vrange_->setRange( 1.0, 2000.0 );
+    gs_vrange_->setDecimals( 1 );
+    gs_vrange_->setSingleStep( 2.0 );
+    gs_vrange_->setValue( 6.0 );
+    gs_vrange_->setSuffix( QStringLiteral(" ms") );
+    gs_ilrange_ = new QDoubleSpinBox;
+    gs_ilrange_->setRange( 0.5, 500.0 );
+    gs_ilrange_->setDecimals( 1 );
+    gs_ilrange_->setSingleStep( 2.0 );
+    gs_ilrange_->setValue( 8.0 );
+    gs_ilrange_->setSuffix( QStringLiteral(" 道") );
+    gs_crlrange_ = new QDoubleSpinBox;
+    gs_crlrange_->setRange( 0.5, 500.0 );
+    gs_crlrange_->setDecimals( 1 );
+    gs_crlrange_->setSingleStep( 2.0 );
+    gs_crlrange_->setValue( 8.0 );
+    gs_crlrange_->setSuffix( QStringLiteral(" 道") );
+    gs_expf_ = new QDoubleSpinBox;
+    gs_expf_->setRange( 0.0, 1.0 );
+    gs_expf_->setDecimals( 2 );
+    gs_expf_->setSingleStep( 0.05 );
+    gs_expf_->setValue( 0.0 );
+    gs_expf_->setToolTip( QStringLiteral(
+	"变差函数组合：0=Gaussian，1=Exponential，中间为两者加权占比") );
+    gs_nugget_ = new QDoubleSpinBox;
+    gs_nugget_->setRange( 0.0, 0.95 );
+    gs_nugget_->setDecimals( 2 );
+    gs_nugget_->setSingleStep( 0.01 );
+    gs_nugget_->setValue( 0.05 );
+    gs_nugget_->setToolTip( QStringLiteral("块金占比（占先验方差的比例）") );
+    gs_nreal_ = new QSpinBox;
+    gs_nreal_->setRange( 1, 32 );
+    gs_nreal_->setValue( 8 );
+    gs_seed_ = new QSpinBox;
+    gs_seed_->setRange( 1, 2000000000 );
+    gs_seed_->setValue( 20261215 );
+    gs_cutoff_ = new QDoubleSpinBox;
+    gs_cutoff_->setRange( 0.0, 1.0e9 );
+    gs_cutoff_->setDecimals( 0 );
+    gs_cutoff_->setSingleStep( 100000.0 );
+    gs_cutoff_->setValue( 0.0 );
+    gs_cutoff_->setToolTip( QStringLiteral(
+	"砂体阻抗阈值（AI，与趋势同量纲）；0 = 自动取井点 AI 中位数") );
+    gs_top_ = new QDoubleSpinBox;
+    gs_top_->setRange( 0.0, 10000.0 );
+    gs_top_->setDecimals( 1 );
+    gs_top_->setSingleStep( 10.0 );
+    gs_top_->setValue( 0.0 );
+    gs_top_->setSuffix( QStringLiteral(" ms") );
+    gs_top_->setToolTip( QStringLiteral("目的层顶时间（ms TWT）；0=网格起点") );
+    gs_base_ = new QDoubleSpinBox;
+    gs_base_->setRange( 0.0, 10000.0 );
+    gs_base_->setDecimals( 1 );
+    gs_base_->setSingleStep( 10.0 );
+    gs_base_->setValue( 0.0 );
+    gs_base_->setSuffix( QStringLiteral(" ms") );
+    gs_base_->setToolTip( QStringLiteral("目的层底时间（ms TWT）；0=网格终点") );
+    gs_aimin_ = new QDoubleSpinBox;
+    gs_aimin_->setRange( 0.0, 1.0e9 );
+    gs_aimin_->setDecimals( 0 );
+    gs_aimin_->setSingleStep( 100000.0 );
+    gs_aimin_->setValue( 0.0 );
+    gs_aimin_->setToolTip( QStringLiteral("硬约束 AI 下限；0=关闭") );
+    gs_aimax_ = new QDoubleSpinBox;
+    gs_aimax_->setRange( 0.0, 1.0e9 );
+    gs_aimax_->setDecimals( 0 );
+    gs_aimax_->setSingleStep( 100000.0 );
+    gs_aimax_->setValue( 0.0 );
+    gs_aimax_->setToolTip( QStringLiteral("硬约束 AI 上限；0=关闭") );
+    gs_pdfchk_ = new QCheckBox( QStringLiteral(
+	"PDF 分位数映射（把实现边际分布对齐井点 PDF）") );
+    gs_condchk_ = new QCheckBox( QStringLiteral(
+	"井点克里金条件化（多井约束）") );
+    gs_condchk_->setChecked( true );
+    fg->addRow( QStringLiteral("垂向变程:"), gs_vrange_ );
+    fg->addRow( QStringLiteral("Inline 变程:"), gs_ilrange_ );
+    fg->addRow( QStringLiteral("Xline 变程:"), gs_crlrange_ );
+    fg->addRow( QStringLiteral("指数占比:"), gs_expf_ );
+    fg->addRow( QStringLiteral("块金占比:"), gs_nugget_ );
+    fg->addRow( QStringLiteral("实现数:"), gs_nreal_ );
+    fg->addRow( QStringLiteral("随机种子:"), gs_seed_ );
+    fg->addRow( QStringLiteral("砂体 AI 阈值:"), gs_cutoff_ );
+    fg->addRow( QStringLiteral("目的层顶:"), gs_top_ );
+    fg->addRow( QStringLiteral("目的层底:"), gs_base_ );
+    fg->addRow( QStringLiteral("硬约束 AI 下限:"), gs_aimin_ );
+    fg->addRow( QStringLiteral("硬约束 AI 上限:"), gs_aimax_ );
+    fg->addRow( gs_pdfchk_ );
+    fg->addRow( gs_condchk_ );
+    ll->addWidget( gg );
+
     // ④ output
     QGroupBox* g4 = new QGroupBox( QStringLiteral("④ 成果输出") );
     QFormLayout* f4 = new QFormLayout( g4 );
@@ -463,6 +561,9 @@ void uiGeoDevKitInvDlg::buildUI()
     figcombo_->addItem( QStringLiteral("残差剖面（地震 − 合成，BLI）") );
     figcombo_->addItem( QStringLiteral("合成地震剖面（BLI）") );
     figcombo_->addItem( QStringLiteral("相对 AI 扰动剖面（BLI）") );
+    figcombo_->addItem( QStringLiteral("GeoStat 平均 AI 剖面") );
+    figcombo_->addItem( QStringLiteral("GeoStat AI 标准差剖面") );
+    figcombo_->addItem( QStringLiteral("GeoStat 砂体概率剖面") );
     fhl->addWidget( ft );
     fhl->addWidget( figcombo_, 1 );
     rl->addLayout( fhl );
@@ -530,24 +631,45 @@ void uiGeoDevKitInvDlg::updateAlgVisibility()
 {
     if ( !algcombo_ )
 	return;
-    const bool bli = algcombo_->currentIndex()==2;
+    const int ai = algcombo_->currentIndex();
+    const bool bli = ai==2;
+    const bool gs = ai==3;
+    const bool modelMode = bli || gs;
     const bool cube = trendcombo_ &&
 	trendcombo_->currentData().toString()==QStringLiteral("cube");
-    if ( trendcombo_ )	trendcombo_->setEnabled( bli );
-    if ( trendcubecombo_ ) trendcubecombo_->setEnabled( bli && cube );
-    if ( wavcombo_ )	wavcombo_->setEnabled( bli );
-    if ( aistdfld_ )	aistdfld_->setEnabled( bli );
+    if ( trendcombo_ )	trendcombo_->setEnabled( modelMode );
+    if ( trendcubecombo_ ) trendcubecombo_->setEnabled( modelMode && cube );
+    if ( wavcombo_ )	wavcombo_->setEnabled( modelMode );
+    if ( aistdfld_ )	aistdfld_->setEnabled( modelMode );
     if ( corrdistfld_ )	corrdistfld_->setEnabled( bli );
-    if ( noisepctfld_ )	noisepctfld_->setEnabled( bli );
-    if ( filterchk_ )	filterchk_->setEnabled( bli );
-    if ( cutofffld_ )	cutofffld_->setEnabled( bli );
-    if ( preservechk_ )	preservechk_->setEnabled( bli );
+    if ( noisepctfld_ )	noisepctfld_->setEnabled( modelMode );
+    if ( filterchk_ )	filterchk_->setEnabled( modelMode );
+    if ( cutofffld_ )	cutofffld_->setEnabled( modelMode );
+    if ( preservechk_ )	preservechk_->setEnabled( modelMode );
     if ( outipchk_ )	outipchk_->setEnabled( bli );
     if ( outreschk_ )	outreschk_->setEnabled( bli );
     if ( outsynchk_ )	outsynchk_->setEnabled( bli );
     if ( outrelchk_ )	outrelchk_->setEnabled( bli );
-    if ( noisefld_ )	noisefld_->setEnabled( !bli );
-    if ( niterfld_ )	niterfld_->setEnabled( algcombo_->currentIndex()==0 );
+    if ( noisefld_ )	noisefld_->setEnabled( !modelMode );
+    if ( niterfld_ )	niterfld_->setEnabled( ai==0 );
+    // 地质统计学参数控件仅在 GeoStat 算法下可用
+    QList<QWidget*> gsw;
+    if ( gs_vrange_ ) gsw << gs_vrange_;
+    if ( gs_ilrange_ ) gsw << gs_ilrange_;
+    if ( gs_crlrange_ ) gsw << gs_crlrange_;
+    if ( gs_expf_ ) gsw << gs_expf_;
+    if ( gs_nugget_ ) gsw << gs_nugget_;
+    if ( gs_nreal_ ) gsw << gs_nreal_;
+    if ( gs_seed_ ) gsw << gs_seed_;
+    if ( gs_cutoff_ ) gsw << gs_cutoff_;
+    if ( gs_top_ ) gsw << gs_top_;
+    if ( gs_base_ ) gsw << gs_base_;
+    if ( gs_aimin_ ) gsw << gs_aimin_;
+    if ( gs_aimax_ ) gsw << gs_aimax_;
+    if ( gs_pdfchk_ ) gsw << gs_pdfchk_;
+    if ( gs_condchk_ ) gsw << gs_condchk_;
+    for ( QWidget* w : gsw )
+	w->setEnabled( gs );
 }
 
 
@@ -775,6 +897,7 @@ void uiGeoDevKitInvDlg::onSeismicChanged()
     tie_ = GeoDevInv::WellProfile();
     lf_ = GeoDevInv::LowFreqModel();
     res_ = GeoDevInv::InversionResult();
+    geo_ = GeoDevInv::GeoStatResult();
     if ( tielbl_ )
     {
 	tielbl_->setText( QStringLiteral("未标定") );
@@ -989,6 +1112,8 @@ void uiGeoDevKitInvDlg::runInversion()
 	return;
     const int alg = algcombo_ ? algcombo_->currentIndex() : 0;
     const bool bli = alg==2;
+    const bool gs = alg==3;
+    const bool modelInv = bli || gs;
     if ( !tie_.ok || tie_.wavelet.empty() )
     {
 	logMsg( QStringLiteral("请先完成 ① 井震标定与子波提取。") );
@@ -1011,7 +1136,7 @@ void uiGeoDevKitInvDlg::runInversion()
     std::vector<float> wav = tie_.wavelet;
     int wshift = (int)std::llround(
 	tie_.shift_ms / (1000.0*(double)grid.dt) );
-    if ( bli && wavcombo_ )
+    if ( modelInv && wavcombo_ )
     {
 	const QString wpath = wavcombo_->currentData().toString();
 	if ( !wpath.isEmpty() )
@@ -1031,7 +1156,7 @@ void uiGeoDevKitInvDlg::runInversion()
 	}
     }
 
-    if ( bli )
+    if ( modelInv )
     {
 	GeoDevInv::LowFreqModel trend;
 	const bool useCube = trendcombo_ &&
@@ -1047,7 +1172,8 @@ void uiGeoDevKitInvDlg::runInversion()
 	    QApplication::setOverrideCursor( Qt::WaitCursor );
 	    QApplication::processEvents();
 	    if ( tkey.isEmpty() )
-		trep = QStringLiteral("BLI：未选择工区趋势体（3D 时间域 CBVS）");
+		trep = QStringLiteral("%1：未选择工区趋势体（3D 时间域 CBVS）")
+		       .arg( gs ? QStringLiteral("GeoStat") : QStringLiteral("BLI") );
 	    else
 		trendOk = GeoDevInv::buildTrendCubeModel( tkey, grid, trend, trep );
 	    QApplication::restoreOverrideCursor();
@@ -1068,17 +1194,92 @@ void uiGeoDevKitInvDlg::runInversion()
 		    lfw.append( wellcombo_->itemText(i) );
 		lfw = lfFilterWells( lfw );
 		trep = QStringLiteral(
-		    "BLI 趋势：采用 ② 井控低频模型（%1 口井参与）\n" )
+		    "%1 趋势：采用 ② 井控低频模型（%2 口井参与）\n" )
+		    .arg( gs ? QStringLiteral("GeoStat") : QStringLiteral("BLI") )
 		    .arg( lfw.size() );
 		lastLfReport_ = trep;
 		logMsg( trep );
 	    }
 	    else
-		trep = QStringLiteral("BLI：井控低频模型不可用");
+		trep = QStringLiteral("%1：井控低频模型不可用")
+		       .arg( gs ? QStringLiteral("GeoStat") : QStringLiteral("BLI") );
 	}
 	if ( !trendOk )
 	{
-	    invlbl_->setText( QStringLiteral("BLI 失败：%1").arg(trep) );
+	    invlbl_->setText( QStringLiteral("%1 失败：%2")
+		.arg( gs ? QStringLiteral("GeoStat") : QStringLiteral("BLI") )
+		.arg( trep ) );
+	    return;
+	}
+
+	if ( gs )
+	{
+	    GeoDevInv::GeoStatParams prm;
+	    prm.vario.range_v_ms = (float)gs_vrange_->value();
+	    prm.vario.range_inl_tr = (float)gs_ilrange_->value();
+	    prm.vario.range_crl_tr = (float)gs_crlrange_->value();
+	    prm.vario.exp_frac = (float)gs_expf_->value();
+	    prm.vario.nugget_frac = (float)gs_nugget_->value();
+	    prm.n_realizations = gs_nreal_->value();
+	    prm.seed = (unsigned)std::max(1, gs_seed_->value());
+	    prm.ai_std = (float)aistdfld_->value();
+	    prm.noise_pct = (float)noisepctfld_->value();
+	    prm.cutoff_hz = (float)cutofffld_->value();
+	    prm.filter_trends = filterchk_->isChecked();
+	    prm.preserve_low_freq = preservechk_->isChecked();
+	    prm.sand_ai_cutoff = (float)gs_cutoff_->value();
+	    prm.target_top_ms = (float)gs_top_->value();
+	    prm.target_base_ms = (float)gs_base_->value();
+	    prm.ai_min_limit = (float)gs_aimin_->value();
+	    prm.ai_max_limit = (float)gs_aimax_->value();
+	    prm.use_pdf_transform = gs_pdfchk_ && gs_pdfchk_->isChecked();
+	    prm.condition_wells = gs_condchk_ && gs_condchk_->isChecked();
+	    {
+		QStringList allw;
+		GeoDevInv::listWellNames( allw );
+		allw = lfFilterWells( allw );
+		prm.cond_wells = allw;
+	    }
+	    if ( prm.preserve_low_freq )
+		logMsg( QStringLiteral("GeoStat：Preserve Low Frequencies 仅 BLI 路径生效，"
+				       "本路径直接使用趋势/滤波后趋势") );
+	    busy_ = true;
+	    prog_->setValue( 0 );
+	    QApplication::setOverrideCursor( Qt::WaitCursor );
+	    QApplication::processEvents();
+	    QString grepp;
+	    auto gcb = [this]( int done, int total )
+	    {
+		if ( total>0 )
+		    prog_->setValue( std::min( 99,
+			(int)(100.0*(double)done/(double)total) ) );
+		QApplication::processEvents();
+	    };
+	    const bool gok = GeoDevInv::runGeoStatInversion( key, grid, wav,
+				wshift, trend, prm, &tie_, geo_, grepp, gcb );
+	    QApplication::restoreOverrideCursor();
+	    busy_ = false;
+	    lastInvReport_ = grepp;
+	    logMsg( grepp );
+	    res_ = GeoDevInv::InversionResult();
+	    if ( !gok )
+	    {
+		invlbl_->setText( QStringLiteral("GeoStat 反演失败：见日志") );
+		prog_->setValue( 0 );
+		return;
+	    }
+	    grid_ = grid;
+	    prog_->setValue( 100 );
+	    invlbl_->setText( QStringLiteral(
+		"完成：GeoStat · %1 实现 · 平均合成/地震 %2% · 残差/地震 %3% · "
+		"砂体概率均值 %4% · 耗时 %5 s" )
+		.arg( geo_.n_realizations )
+		.arg( geo_.syn_pct, 0, 'f', 1 )
+		.arg( geo_.resid_pct, 0, 'f', 1 )
+		.arg( geo_.sand_prob_mean*100.0, 0, 'f', 1 )
+		.arg( geo_.elapsed_s, 0, 'f', 1 ) );
+	    figcombo_->setCurrentIndex( 6 );
+	    updatePreview();
 	    return;
 	}
 
@@ -1185,7 +1386,7 @@ void uiGeoDevKitInvDlg::writeToSurvey()
 {
     if ( busy_ )
 	return;
-    if ( !res_.ok || res_.ai.empty() )
+    if ( (!res_.ok || res_.ai.empty()) && !geo_.ok )
     {
 	logMsg( QStringLiteral("写入工区：还没有反演成果，请先运行反演。") );
 	if ( !autoMode_ )
@@ -1207,6 +1408,55 @@ void uiGeoDevKitInvDlg::writeToSurvey()
 
     QString rep;
     bool anyOk = false;
+    if ( geo_.ok )
+    {
+	struct GsOut
+	{
+	    const char* suffix;
+	    const std::vector<float>* data;
+	    const char* type;
+	};
+	const GsOut outs[] = {
+	    { "_GeoStat_MeanAI",   &geo_.mean_ai,   "AI" },
+	    { "_GeoStat_StdAI",    &geo_.std_ai,    "AI_Std" },
+	    { "_GeoStat_P10",      &geo_.p10,       "AI_P10" },
+	    { "_GeoStat_P50",      &geo_.p50,       "AI_P50" },
+	    { "_GeoStat_P90",      &geo_.p90,       "AI_P90" },
+	    { "_GeoStat_SandProb", &geo_.sand_prob, "Probability" },
+	    { "_GeoStat_BestAI",   &geo_.best_ai,   "AI_Best" }
+	};
+	for ( const GsOut& o : outs )
+	{
+	    const QString name = clean + QString::fromLatin1( o.suffix );
+	    if ( o.data->size()!=geo_.grid.total() )
+	    {
+		rep += QStringLiteral("输出体 %1 数据长度不一致，跳过\n").arg( name );
+		continue;
+	    }
+	    QString key, err;
+	    if ( GeoDevInv::writeVolume( name, geo_.grid, *o.data, o.type,
+					 key, err ) )
+	    {
+		anyOk = true;
+		rep += QStringLiteral("已写入 %1 体：%2  (%3)\n")
+		       .arg( QString::fromLatin1(o.type) ).arg( name ).arg( key );
+		logMsg( QStringLiteral("已写入 %1 体：%2 (%3)")
+			.arg( QString::fromLatin1(o.type) ).arg( name ).arg( key ) );
+	    }
+	    else
+	    {
+		rep += QStringLiteral("%1 体写入失败：%2\n").arg( name ).arg( err );
+		logMsg( QStringLiteral("%1 体写入失败：%2").arg( name ).arg( err ) );
+	    }
+	}
+	QApplication::restoreOverrideCursor();
+	busy_ = false;
+	lastWriteReport_ = rep;
+	writelbl_->setText( anyOk
+	    ? QStringLiteral("已写入工区：%1").arg( rep.simplified() )
+	    : QStringLiteral("写入工区失败（见日志）") );
+	return;
+    }
     if ( res_.is_bli )
     {
 	auto wr = [&]( bool selected, const QString& suffix,
@@ -1301,7 +1551,7 @@ void uiGeoDevKitInvDlg::writeToSurvey()
 
 void uiGeoDevKitInvDlg::exportResults( bool interactive )
 {
-    if ( !res_.ok || res_.ai.empty() )
+    if ( (!res_.ok || res_.ai.empty()) && !geo_.ok )
     {
 	logMsg( QStringLiteral("导出：还没有反演成果。") );
 	if ( interactive )
@@ -1323,6 +1573,86 @@ void uiGeoDevKitInvDlg::exportResults( bool interactive )
     if ( dir.isEmpty() )
 	return;
     QDir().mkpath( dir );
+
+    if ( geo_.ok )
+    {
+	QString gerr;
+	QStringList glines;
+	bool gok = true;
+	struct GsExp { const char* fn; const std::vector<float>* d; };
+	const GsExp exps[] = {
+	    { "/geostat_mean_ai.f32",   &geo_.mean_ai },
+	    { "/geostat_std_ai.f32",    &geo_.std_ai },
+	    { "/geostat_p10.f32",       &geo_.p10 },
+	    { "/geostat_p50.f32",       &geo_.p50 },
+	    { "/geostat_p90.f32",       &geo_.p90 },
+	    { "/geostat_sandprob.f32",  &geo_.sand_prob },
+	    { "/geostat_best_ai.f32",   &geo_.best_ai },
+	    { "/geostat_best_residual.f32", &geo_.best_residual },
+	    { "/geostat_best_synthetic.f32", &geo_.best_synthetic }
+	};
+	for ( const GsExp& e : exps )
+	{
+	    const QString fn = dir + QString::fromLatin1( e.fn );
+	    if ( GeoDevInv::writeF32( fn, *e.d, gerr ) )
+		glines << QStringLiteral("f32: %1 (%2 floats)").arg(fn).arg(e.d->size());
+	    else
+	    {
+		gok = false;
+		glines << QStringLiteral("f32 写出失败: %1").arg(gerr);
+	    }
+	}
+	const QString gp1 = dir + QStringLiteral("/geostat_mean_section.png");
+	const QString gp2 = dir + QStringLiteral("/geostat_std_section.png");
+	const QString gp3 = dir + QStringLiteral("/geostat_sandprob_section.png");
+	const QString gp4 = dir + QStringLiteral("/geostat_p50_section.png");
+	if ( renderSection( geo_.grid, geo_.mean_ai ).save(gp1) )
+	    glines << QStringLiteral("png: %1").arg(gp1);
+	if ( renderSection( geo_.grid, geo_.std_ai ).save(gp2) )
+	    glines << QStringLiteral("png: %1").arg(gp2);
+	if ( renderSection( geo_.grid, geo_.sand_prob ).save(gp3) )
+	    glines << QStringLiteral("png: %1").arg(gp3);
+	if ( renderSection( geo_.grid, geo_.p50 ).save(gp4) )
+	    glines << QStringLiteral("png: %1").arg(gp4);
+	QString report;
+	report += QStringLiteral("GeoDevInv 地质统计学反演成果报告\n");
+	report += QStringLiteral("====================================\n\n");
+	if ( !lastTieReport_.isEmpty() )
+	    report += lastTieReport_ + QStringLiteral("\n");
+	if ( !lastLfReport_.isEmpty() )
+	    report += lastLfReport_ + QStringLiteral("\n");
+	if ( !lastInvReport_.isEmpty() )
+	    report += lastInvReport_ + QStringLiteral("\n");
+	if ( !lastWriteReport_.isEmpty() )
+	    report += QStringLiteral("写入工区：\n") + lastWriteReport_ + QStringLiteral("\n");
+	report += QStringLiteral("\n数据布局：geostat_mean_ai/std_ai/p10/p50/p90/sandprob/best_ai 等为 float32，"
+				 "道序 inline 外层、crossline 内层，每道 z 连续；目的层外为 NaN。\n");
+	report += QStringLiteral("网格：inline %1..%2 step %3 (%4)，"
+				 "xline %5..%6 step %7 (%8)，t0=%9 s，dt=%10 s，nz=%11\n")
+		    .arg( geo_.grid.inl0 ).arg( geo_.grid.inl1 )
+		    .arg( geo_.grid.inlstep ).arg( geo_.grid.ninl() )
+		    .arg( geo_.grid.crl0 ).arg( geo_.grid.crl1 )
+		    .arg( geo_.grid.crlstep ).arg( geo_.grid.ncrl() )
+		    .arg( geo_.grid.t0, 0, 'f', 3 )
+		    .arg( geo_.grid.dt, 0, 'f', 5 )
+		    .arg( geo_.grid.nz );
+	const QString grfn = dir + QStringLiteral("/geostat_report.txt");
+	QFile grf( grfn );
+	if ( grf.open(QIODevice::WriteOnly) )
+	{
+	    grf.write( report.toUtf8() );
+	    grf.close();
+	    glines << QStringLiteral("report: %1").arg(grfn);
+	}
+	lastExportReport_ = glines.join( QStringLiteral("\n") );
+	logMsg( QStringLiteral("导出成果：\n") + lastExportReport_ );
+	if ( interactive )
+	    QMessageBox::information( this, QStringLiteral("导出成果"),
+		gok ? QStringLiteral("地质统计学反演成果已导出到：\n%1\n\n%2")
+		       .arg( dir ).arg( lastExportReport_ )
+		    : QStringLiteral("导出部分失败：\n%1").arg( lastExportReport_ ) );
+	return;
+    }
 
     QString err;
     QStringList lines;
@@ -1449,7 +1779,13 @@ void uiGeoDevKitInvDlg::updatePreview()
 	return;
     const int idx = figcombo_->currentIndex();
     QImage img;
-    if ( idx==2 && tie_.ok )
+    if ( geo_.ok && idx==6 && !geo_.mean_ai.empty() )
+	img = renderSection( geo_.grid, geo_.mean_ai );
+    else if ( geo_.ok && idx==7 && !geo_.std_ai.empty() )
+	img = renderSection( geo_.grid, geo_.std_ai );
+    else if ( geo_.ok && idx==8 && !geo_.sand_prob.empty() )
+	img = renderSection( geo_.grid, geo_.sand_prob );
+    else if ( idx==2 && tie_.ok )
 	img = renderTie();
     else if ( res_.ok && res_.is_bli && idx==3 && !res_.residual.empty() )
 	img = renderSection( res_.grid, res_.residual );
@@ -1712,6 +2048,8 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	const QString a = QString::fromLatin1( algenv ).trimmed().toLower();
 	if ( a=="bli" || a=="bayes" || a=="bayesian" )
 	    algcombo_->setCurrentIndex( 2 );
+	else if ( a=="geostat" || a=="statmod" || a=="gs" || a=="gstat" )
+	    algcombo_->setCurrentIndex( 3 );
 	else if ( a=="wiener" )
 	    algcombo_->setCurrentIndex( 1 );
 	else
@@ -1758,6 +2096,43 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
     if ( preservechk_ )
 	preservechk_->setChecked( qgetenv("OD_GEODEVKIT_INV_PRESERVE")=="1" );
     {
+	// 地质统计学参数
+	auto envd = []( const char* e, double& out )
+	{
+	    const QByteArray v = qgetenv( e );
+	    if ( !v.isEmpty() ) out = v.toDouble();
+	};
+	double dv = 0.0;
+	dv = gs_vrange_->value(); envd( "OD_GEODEVKIT_INV_GS_VRANGE", dv );
+	gs_vrange_->setValue( dv );
+	dv = gs_ilrange_->value(); envd( "OD_GEODEVKIT_INV_GS_INLRANGE", dv );
+	gs_ilrange_->setValue( dv );
+	dv = gs_crlrange_->value(); envd( "OD_GEODEVKIT_INV_GS_CRLRANGE", dv );
+	gs_crlrange_->setValue( dv );
+	dv = gs_expf_->value(); envd( "OD_GEODEVKIT_INV_GS_EXPF", dv );
+	gs_expf_->setValue( dv );
+	dv = gs_nugget_->value(); envd( "OD_GEODEVKIT_INV_GS_NUGGET", dv );
+	gs_nugget_->setValue( dv );
+	dv = gs_cutoff_->value(); envd( "OD_GEODEVKIT_INV_GS_SANDCUT", dv );
+	gs_cutoff_->setValue( dv );
+	dv = gs_top_->value(); envd( "OD_GEODEVKIT_INV_GS_TOP", dv );
+	gs_top_->setValue( dv );
+	dv = gs_base_->value(); envd( "OD_GEODEVKIT_INV_GS_BASE", dv );
+	gs_base_->setValue( dv );
+	dv = gs_aimin_->value(); envd( "OD_GEODEVKIT_INV_GS_AIMIN", dv );
+	gs_aimin_->setValue( dv );
+	dv = gs_aimax_->value(); envd( "OD_GEODEVKIT_INV_GS_AIMAX", dv );
+	gs_aimax_->setValue( dv );
+	const QByteArray nrenv = qgetenv( "OD_GEODEVKIT_INV_GS_NREAL" );
+	if ( !nrenv.isEmpty() ) gs_nreal_->setValue( nrenv.toInt() );
+	const QByteArray seedenv = qgetenv( "OD_GEODEVKIT_INV_GS_SEED" );
+	if ( !seedenv.isEmpty() ) gs_seed_->setValue( seedenv.toInt() );
+	const QByteArray pdfenv = qgetenv( "OD_GEODEVKIT_INV_GS_PDF" );
+	if ( !pdfenv.isEmpty() ) gs_pdfchk_->setChecked( pdfenv=="1" );
+	if ( qgetenv("OD_GEODEVKIT_INV_GS_COND")=="0" )
+	    gs_condchk_->setChecked( false );
+    }
+    {
 	const QByteArray outenv = qgetenv( "OD_GEODEVKIT_INV_OUT" );
 	if ( !outenv.isEmpty() )
 	{
@@ -1799,25 +2174,26 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	logMsg( QStringLiteral("[自动验收] 井震标定失败，终止后续步骤") );
     else
     {
-	const bool bliMode = algcombo_->currentIndex()==2;
+	const int algIdx = algcombo_->currentIndex();
+	const bool modelMode = algIdx==2 || algIdx==3;
 	const bool cubeTrend = trendcombo_->currentData().toString()==
 			       QStringLiteral("cube");
-	if ( bliMode && cubeTrend )
+	if ( modelMode && cubeTrend )
 	{
 	    runInversion();	// 趋势来自工区趋势体，无需②低频模型
 	}
 	else
 	{
 	    runLowFreq();
-	    if ( bliMode || lf_.ok )
+	    if ( modelMode || lf_.ok )
 		runInversion();
 	    else
 		logMsg( QStringLiteral("[自动验收] 低频模型失败，跳过反演") );
 	}
     }
-    if ( res_.ok && qgetenv("OD_GEODEVKIT_INV_WRITE")=="1" )
+    if ( (res_.ok || geo_.ok) && qgetenv("OD_GEODEVKIT_INV_WRITE")=="1" )
 	writeToSurvey();
-    if ( res_.ok )
+    if ( res_.ok || geo_.ok )
 	exportResults( false );
 
     QApplication::processEvents();
@@ -1857,7 +2233,39 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	txt += "lf_vpvs_min=" + QByteArray::number( rmin, 'g', 8 ) + "\n";
 	txt += "lf_vpvs_max=" + QByteArray::number( rmax, 'g', 8 ) + "\n";
     }
-    txt += "inv_ok=" + QByteArray::number( res_.ok ? 1 : 0 ) + "\n";
+    txt += "inv_ok=" + QByteArray::number(
+		(res_.ok || geo_.ok) ? 1 : 0 ) + "\n";
+    txt += "geostat_ok=" + QByteArray::number( geo_.ok ? 1 : 0 ) + "\n";
+    if ( geo_.ok )
+    {
+	txt += "gs_alg=GeoStat\n";
+	txt += "gs_nreal=" + QByteArray::number( geo_.n_realizations ) + "\n";
+	txt += "gs_sand_cutoff=" + QByteArray::number( geo_.sand_cutoff, 'g', 8 ) + "\n";
+	txt += "gs_sand_prob_mean=" + QByteArray::number( geo_.sand_prob_mean, 'g', 8 ) + "\n";
+	txt += "gs_pdf_n=" + QByteArray::number( geo_.pdf_n ) + "\n";
+	txt += "gs_pdf_mean=" + QByteArray::number( geo_.pdf_mean, 'g', 8 ) + "\n";
+	txt += "gs_pdf_std=" + QByteArray::number( geo_.pdf_std, 'g', 8 ) + "\n";
+	txt += "gs_syn_pct=" + QByteArray::number( geo_.syn_pct, 'g', 8 ) + "\n";
+	txt += "gs_resid_pct=" + QByteArray::number( geo_.resid_pct, 'g', 8 ) + "\n";
+	txt += "gs_trace_corr=" + QByteArray::number( geo_.trace_corr, 'g', 8 ) + "\n";
+	txt += "gs_well_corr=" + QByteArray::number( geo_.well_corr, 'g', 8 ) + "\n";
+	txt += "gs_well_rmse=" + QByteArray::number( geo_.well_rmse, 'g', 8 ) + "\n";
+	txt += "gs_well_n=" + QByteArray::number( geo_.well_n ) + "\n";
+	txt += "gs_wells_used=" + QByteArray::number( geo_.wells_used ) + "\n";
+	txt += "gs_well_obs=" + QByteArray::number( geo_.well_obs ) + "\n";
+	txt += "gs_elapsed_s=" + QByteArray::number( geo_.elapsed_s, 'g', 8 ) + "\n";
+	if ( !geo_.ranking.empty() )
+	{
+	    txt += "gs_best_realization=" + QByteArray::number( geo_.ranking[0] ) + "\n";
+	    txt += "gs_ranking=";
+	    for ( size_t i=0; i<geo_.ranking.size(); i++ )
+	    {
+		if ( i>0 ) txt += ",";
+		txt += QByteArray::number( geo_.ranking[i] );
+	    }
+	    txt += "\n";
+	}
+    }
     if ( res_.ok )
     {
 	txt += "inv_alg=" + res_.alg.toUtf8() + "\n";

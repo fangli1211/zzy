@@ -110,6 +110,22 @@ private:
     QCheckBox*		outsynchk_	= nullptr;
     QCheckBox*		outrelchk_	= nullptr;
 
+    // 地质统计学反演（StatMod 风格）参数
+    QDoubleSpinBox*	gs_vrange_	= nullptr;
+    QDoubleSpinBox*	gs_ilrange_	= nullptr;
+    QDoubleSpinBox*	gs_crlrange_	= nullptr;
+    QDoubleSpinBox*	gs_expf_	= nullptr;
+    QDoubleSpinBox*	gs_nugget_	= nullptr;
+    QSpinBox*		gs_nreal_	= nullptr;
+    QSpinBox*		gs_seed_	= nullptr;
+    QDoubleSpinBox*	gs_cutoff_	= nullptr;
+    QDoubleSpinBox*	gs_top_		= nullptr;
+    QDoubleSpinBox*	gs_base_	= nullptr;
+    QDoubleSpinBox*	gs_aimin_	= nullptr;
+    QDoubleSpinBox*	gs_aimax_	= nullptr;
+    QCheckBox*		gs_pdfchk_	= nullptr;
+    QCheckBox*		gs_condchk_	= nullptr;
+
     // right panel widgets
     QComboBox*		figcombo_	= nullptr;
     QGraphicsView*	view_		= nullptr;
@@ -124,6 +140,7 @@ private:
     GeoDevInv::WellProfile		tie_;
     GeoDevInv::LowFreqModel		lf_;
     GeoDevInv::InversionResult		res_;
+    GeoDevInv::GeoStatResult		geo_;
     GeoDevInv::Grid3D			grid_;
     QString				lastTieReport_;
     QString				lastLfReport_;
