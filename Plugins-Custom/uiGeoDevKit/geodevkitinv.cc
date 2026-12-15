@@ -1,0 +1,1947 @@
+/*+
+________________________________________________________________________
+
+ 地震反演引擎（叠后） —— 实现
+
+ 流程严格对应《OpendTect 软件反演部分》：
+   ① 井震标定与子波提取（Tie Well to Seismic）
+      - 通过 Well::MGR() 读取井轨迹、时深模型 (D2T) 与测井曲线
+        (P-Impedance / Density / Vp / Vs / Sonic)；
+      - 把测井曲线按 D2T 映射到地震 TWT 网格，算反射系数序列；
+      - 在 ±maxlag 内搜索时移，用正则化最小二乘从井旁地震道提取
+        复合子波，输出合成记录、相关系数与主频。
+   ② 低频模型（Low-Frequency Model）
+      - 井剖面 ln(AI) 与 Vp/Vs 平滑后按井距反距离加权（IDW）
+        插值到三维网格。
+   ③ 反演计算
+      - 逐道稀疏脉冲反演（FISTA + L1 软阈值）或频域 Wiener 正则化；
+      - 积分反射系数并叠加低频模型得到 P 波阻抗；
+      - Vp/Vs 由井控低频比值模型给出；
+      - 井点处与测井 AI 对比给出相关系数 / 相对 RMSE。
+   ④ 成果写回当前工区 CBVS 时间域体（SeisTrcWriter / IOM）。
+________________________________________________________________________
+-*/
+
+#include "geodevkitinv.h"
+
+#include "uigeodevkitmod.h"
+
+#include "binid.h"
+#include "bufstringset.h"
+#include "commondefs.h"
+#include "coord.h"
+#include "ctxtioobj.h"
+#include "iodir.h"
+#include "iodirentry.h"
+#include "ioman.h"
+#include "ioobj.h"
+#include "multiid.h"
+#include "ptrman.h"
+#include "refcount.h"
+#include "samplingdata.h"
+#include "seiscbvs.h"
+#include "seisioobjinfo.h"
+#include "seisread.h"
+#include "seiswrite.h"
+#include "seistrc.h"
+#include "survinfo.h"
+#include "trckeyzsampling.h"
+#include "uiseissel.h"
+#include "uistring.h"
+#include "zdomain.h"
+
+#include "welld2tmodel.h"
+#include "welldata.h"
+#include "welllog.h"
+#include "welllogset.h"
+#include "wellman.h"
+#include "welltrack.h"
+
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QRegularExpression>
+#include <QStringList>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstring>
+#include <functional>
+#include <vector>
+
+
+namespace
+{
+
+const double PI = 3.14159265358979323846;
+
+static double clampD( double v, double lo, double hi )
+{ return v<lo ? lo : ( v>hi ? hi : v ); }
+
+static float clampF( float v, float lo, float hi )
+{ return v<lo ? lo : ( v>hi ? hi : v ); }
+
+
+/*---------------- FFT / 卷积算子 ---------------------------------------*/
+
+static void fftRadix2( std::vector<std::complex<float>>& a, bool inverse )
+{
+    const int n = (int)a.size();
+    for ( int i=1, j=0; i<n; i++ )
+    {
+	int bit = n>>1;
+	for ( ; j & bit; bit >>= 1 )
+	    j ^= bit;
+	j ^= bit;
+	if ( i<j )
+	    std::swap( a[i], a[j] );
+    }
+    for ( int len=2; len<=n; len<<=1 )
+    {
+	const double ang = 2.0*PI/(double)len * (inverse ? 1.0 : -1.0);
+	const std::complex<float> wlen( (float)std::cos(ang),
+					(float)std::sin(ang) );
+	for ( int i=0; i<n; i+=len )
+	{
+	    std::complex<float> w(1.f,0.f);
+	    for ( int j=0; j<len/2; j++ )
+	    {
+		const std::complex<float> u = a[i+j];
+		const std::complex<float> v = a[i+j+len/2]*w;
+		a[i+j] = u+v;
+		a[i+j+len/2] = u-v;
+		w *= wlen;
+	    }
+	}
+    }
+    if ( inverse )
+    {
+	const float inv = 1.f/(float)n;
+	for ( auto& v : a )
+	    v *= inv;
+    }
+}
+
+static int nextPow2( int n )
+{
+    int p = 1;
+    while ( p<n ) p <<= 1;
+    return p;
+}
+
+struct WaveletOp
+{
+    int			nz = 0;
+    int			N = 0;
+    std::vector<std::complex<float>> Wf;
+    float		norm2 = 0.f;	// max |W(f)|^2
+
+    void init( int nz_, const std::vector<float>& w, int shift=0 )
+    {
+	nz = nz_;
+	const int L = (int)w.size();
+	N = nextPow2( nz + std::max(L,1) + 2*std::abs(shift) + 4 );
+	Wf.assign( N, std::complex<float>(0.f,0.f) );
+	for ( int j=0; j<L && j<N; j++ )
+	{
+	    int idx = (shift + j) % N;
+	    if ( idx<0 ) idx += N;
+	    Wf[idx] += std::complex<float>( w[j], 0.f );
+	}
+	fftRadix2( Wf, false );
+	norm2 = 0.f;
+	for ( const auto& v : Wf )
+	    norm2 = std::max( norm2, std::norm(v) );
+    }
+
+    void apply( const float* in, float* out, bool adjoint,
+		std::vector<std::complex<float>>& buf ) const
+    {
+	buf.resize( N );
+	for ( int i=0; i<N; i++ )
+	    buf[i] = std::complex<float>( i<nz ? in[i] : 0.f, 0.f );
+	fftRadix2( buf, false );
+	if ( adjoint )
+	{
+	    for ( int i=0; i<N; i++ )
+		buf[i] *= std::conj( Wf[i] );
+	}
+	else
+	{
+	    for ( int i=0; i<N; i++ )
+		buf[i] *= Wf[i];
+	}
+	fftRadix2( buf, true );
+	for ( int i=0; i<nz; i++ )
+	    out[i] = buf[i].real();
+    }
+};
+
+
+/*---------------- 井数据读取 ------------------------------------------*/
+
+struct WellAccess
+{
+    RefMan<Well::Data>		wd;
+    const Well::Track*		trck = nullptr;
+    const Well::D2TModel*	d2t = nullptr;
+    const Well::Log*		ai = nullptr;
+    const Well::Log*		rho = nullptr;
+    const Well::Log*		vp = nullptr;
+    const Well::Log*		vs = nullptr;
+    const Well::Log*		sonic = nullptr;
+    double			aiScale = 1.0;
+    double			rhoScale = 1.0;
+    double			vpScale = 1.0;
+    double			vsScale = 1.0;
+    bool			aiFromVpRho = false;
+    Coord			coord;
+    int				inl = 0;
+    int				crl = 0;
+    double			coverT0 = 0.0;	// seconds TWT
+    double			coverT1 = 0.0;
+    QStringList			logsFound;
+    QStringList			allLogNames;
+};
+
+static bool logMean( const Well::Log* log, double& mean )
+{
+    mean = 0.0;
+    if ( !log )
+	return false;
+    const int n = log->size();
+    double sum = 0.0;
+    int nvalid = 0;
+    for ( int i=0; i<n; i++ )
+    {
+	const float v = log->value( i );
+	if ( mIsUdf(v) )
+	    continue;
+	sum += v;
+	nvalid++;
+    }
+    if ( nvalid<2 )
+	return false;
+    mean = sum/(double)nvalid;
+    return true;
+}
+
+static QStringList tokenize( const QString& s )
+{
+    QStringList out;
+    QString cur;
+    for ( QChar c : s )
+    {
+	if ( c.isLetterOrNumber() )
+	    cur += c.toLower();
+	else if ( !cur.isEmpty() )
+	{
+	    out.append( cur );
+	    cur.clear();
+	}
+    }
+    if ( !cur.isEmpty() )
+	out.append( cur );
+    return out;
+}
+
+static int scoreLog( const Well::Log& log, int kind )
+{
+    // kind: 0=AI, 1=rho, 2=vp, 3=vs, 4=sonic
+    const QString raw = QString::fromLocal8Bit( log.name().buf() ) +
+			QStringLiteral("|") +
+			QString::fromLocal8Bit( log.mnemonicLabel() );
+    const QString lc = raw.toLower();
+    const QStringList tk = tokenize( lc );
+    auto hasToken = [&tk]( const QString& t ) { return tk.contains(t); };
+    if ( lc.contains(QStringLiteral("rel")) ||
+	 lc.contains(QStringLiteral("error")) ||
+	 lc.contains(QStringLiteral("diff")) )
+    {
+	if ( kind==0 || kind==2 || kind==3 )
+	    return -1;	// relative / residual logs are not absolute properties
+    }
+    switch ( kind )
+    {
+      case 0:
+      {
+	int sc = -1;
+	if ( lc.contains(QStringLiteral("impedance")) ||
+	     lc.contains(QStringLiteral("阻抗")) )
+	    sc = 10;
+	if ( hasToken(QStringLiteral("ai")) || hasToken(QStringLiteral("imp")) )
+	    sc = std::max( sc, 8 );
+	if ( lc.contains(QStringLiteral("acoustic")) &&
+	     hasToken(QStringLiteral("impedance")) )
+	    sc = std::max( sc, 12 );
+	return sc;
+      }
+      case 1:
+      {
+	int sc = -1;
+	if ( lc.contains(QStringLiteral("density")) ||
+	     lc.contains(QStringLiteral("密度")) )
+	    sc = 10;
+	if ( hasToken(QStringLiteral("rhob")) || hasToken(QStringLiteral("rho")) ||
+	     hasToken(QStringLiteral("den")) )
+	    sc = std::max( sc, 8 );
+	if ( lc.contains(QStringLiteral("bulk")) &&
+	     lc.contains(QStringLiteral("density")) )
+	    sc = std::max( sc, 12 );
+	return sc;
+      }
+      case 2:
+      {
+	int sc = -1;
+	if ( hasToken(QStringLiteral("vp")) )
+	    sc = 10;
+	if ( lc.contains(QStringLiteral("p-velocity")) ||
+	     lc.contains(QStringLiteral("p-wave")) ||
+	     lc.contains(QStringLiteral("p velocity")) ||
+	     lc.contains(QStringLiteral("纵波速度")) )
+	    sc = std::max( sc, 11 );
+	if ( hasToken(QStringLiteral("pvel")) )
+	    sc = std::max( sc, 9 );
+	if ( hasToken(QStringLiteral("bli")) )
+	    sc -= 3;	// prefer raw logs over modeled low-frequency logs
+	if ( lc.contains(QStringLiteral("impedance")) ||
+	     lc.contains(QStringLiteral("ratio")) )
+	    sc = -1;
+	return sc;
+      }
+      case 3:
+      {
+	int sc = -1;
+	if ( hasToken(QStringLiteral("vs")) )
+	    sc = 10;
+	if ( lc.contains(QStringLiteral("s-velocity")) ||
+	     lc.contains(QStringLiteral("s-wave")) ||
+	     lc.contains(QStringLiteral("shear")) ||
+	     lc.contains(QStringLiteral("横波速度")) )
+	    sc = std::max( sc, 11 );
+	if ( hasToken(QStringLiteral("svel")) )
+	    sc = std::max( sc, 9 );
+	if ( hasToken(QStringLiteral("bli")) )
+	    sc -= 3;
+	if ( lc.contains(QStringLiteral("impedance")) ||
+	     lc.contains(QStringLiteral("ratio")) )
+	    sc = -1;
+	return sc;
+      }
+      case 4:
+      {
+	int sc = -1;
+	if ( lc.contains(QStringLiteral("sonic")) ||
+	     lc.contains(QStringLiteral("acoustic")) )
+	    sc = 9;
+	if ( lc.contains(QStringLiteral("dt")) ||
+	     lc.contains(QStringLiteral("时差")) )
+	    sc = std::max( sc, 7 );
+	if ( lc.contains(QStringLiteral("shear")) )
+	    sc = -1;
+	return sc;
+      }
+      default: break;
+    }
+    return -1;
+}
+
+static const Well::Log* pickLog( const Well::LogSet& logs, int kind,
+				 QString& usedName )
+{
+    const Well::Log* best = nullptr;
+    int bestsc = 0;
+    for ( int i=0; i<logs.size(); i++ )
+    {
+	const Well::Log& lg = logs.getLogByIdx( i );
+	if ( lg.isEmpty() )
+	    continue;
+	const int sc = scoreLog( lg, kind );
+	if ( sc>bestsc )
+	{
+	    bestsc = sc;
+	    best = &lg;
+	    usedName = QString::fromLocal8Bit( lg.name().buf() );
+	}
+    }
+    return best;
+}
+
+static bool openWell( const QString& wellname, WellAccess& wa, QString& err )
+{
+    PtrMan<IOObj> ioobj = Well::findIOObj( wellname.toLocal8Bit().constData(),
+					   nullptr );
+    if ( !ioobj )
+    {
+	err = QStringLiteral("找不到井对象：%1").arg( wellname );
+	return false;
+    }
+    const MultiID mid = ioobj->key();
+    Well::LoadReqs reqs = Well::LoadReqs::All();
+    reqs.add( Well::Inf ).add( Well::Trck ).add( Well::D2T ).add( Well::Logs );
+    wa.wd = Well::MGR().get( mid, reqs );
+    if ( !wa.wd )
+    {
+	err = QStringLiteral("无法加载井数据：%1").arg( wellname );
+	return false;
+    }
+    wa.trck = &wa.wd->track();
+    if ( wa.trck->isEmpty() )
+    {
+	err = QStringLiteral("井 %1 缺少轨迹 (Track)").arg( wellname );
+	return false;
+    }
+    wa.d2t = wa.wd->d2TModel();
+    if ( !wa.d2t || wa.d2t->isEmpty() )
+    {
+	err = QStringLiteral("井 %1 缺少时深模型 (D2T)，无法做井震标定").arg(wellname);
+	return false;
+    }
+    wa.coord = wa.wd->surfaceCoord();
+    if ( wa.coord.isUdf() )
+    {
+	err = QStringLiteral("井 %1 缺少地面坐标").arg( wellname );
+	return false;
+    }
+    const BinID bid = SI().transform( wa.coord );
+    wa.inl = bid.inl();
+    wa.crl = bid.crl();
+
+    const Well::LogSet& logs = wa.wd->logs();
+    for ( int i=0; i<logs.size(); i++ )
+	wa.allLogNames.append(
+	    QString::fromLocal8Bit( logs.getLogByIdx(i).name().buf() ) );
+
+    QString nmAi, nmRho, nmVp, nmVs, nmSonic;
+    wa.ai = pickLog( logs, 0, nmAi );
+    wa.rho = pickLog( logs, 1, nmRho );
+    wa.vp = pickLog( logs, 2, nmVp );
+    wa.vs = pickLog( logs, 3, nmVs );
+    wa.sonic = pickLog( logs, 4, nmSonic );
+
+    double mean = 0.0;
+    if ( wa.ai && logMean(wa.ai,mean) )
+    {
+	if ( mean<1e5 && mean>1.0 )
+	    wa.aiScale = 1000.0;	// g/cc * m/s  ->  kg/m3 * m/s
+    }
+    if ( wa.rho && logMean(wa.rho,mean) )
+    {
+	if ( mean<100.0 && mean>0.1 )
+	    wa.rhoScale = 1000.0;	// g/cc -> kg/m3
+    }
+    if ( wa.vp && logMean(wa.vp,mean) )
+    {
+	if ( mean<50.0 && mean>0.01 )
+	    wa.vpScale = 1000.0;	// km/s -> m/s
+    }
+    if ( wa.vs && logMean(wa.vs,mean) )
+    {
+	if ( mean<50.0 && mean>0.01 )
+	    wa.vsScale = 1000.0;
+    }
+
+    if ( wa.ai && !wa.vp )
+	wa.vp = nullptr;	// keep simple: Vp is optional
+
+    if ( !wa.ai && wa.vp && wa.rho )
+	wa.aiFromVpRho = true;
+
+    if ( !wa.ai && !wa.aiFromVpRho )
+    {
+	err = QStringLiteral("井 %1 没有可用的 P 波阻抗 / (Vp+密度) 测井曲线；"
+			     "可用曲线：%2")
+		.arg( wellname )
+		.arg( wa.allLogNames.isEmpty() ? QStringLiteral("无")
+					       : wa.allLogNames.join(", ") );
+	return false;
+    }
+
+    if ( wa.ai )	wa.logsFound << QStringLiteral("AI=%1").arg(nmAi);
+    if ( wa.aiFromVpRho )
+	wa.logsFound << QStringLiteral("AI=Vp*Rho(由测井计算)");
+    if ( wa.rho )	wa.logsFound << QStringLiteral("Rho=%1").arg(nmRho);
+    if ( wa.vp )	wa.logsFound << QStringLiteral("Vp=%1").arg(nmVp);
+    if ( wa.vs )	wa.logsFound << QStringLiteral("Vs=%1").arg(nmVs);
+    if ( wa.sonic )	wa.logsFound << QStringLiteral("Sonic=%1").arg(nmSonic);
+
+    //---- 有效时间覆盖（D2T 与 AI 曲线的交集，秒） ---------------------
+    const float d2tDah0 = wa.d2t->dah( 0 );
+    const float d2tDah1 = wa.d2t->dah( wa.d2t->size()-1 );
+    const float tD0 = wa.d2t->getTime( d2tDah0, *wa.trck );
+    const float tD1 = wa.d2t->getTime( d2tDah1, *wa.trck );
+    if ( mIsUdf(tD0) || mIsUdf(tD1) )
+    {
+	err = QStringLiteral("井 %1 时深模型时间范围无效").arg( wellname );
+	return false;
+    }
+    double lo = std::min( (double)tD0, (double)tD1 );
+    double hi = std::max( (double)tD0, (double)tD1 );
+
+    auto restrictLog = [&]( const Well::Log* lg )
+    {
+	if ( !lg || lg->size()<2 )
+	    return;
+	const float md0 = lg->dah( 0 );
+	const float md1 = lg->dah( lg->size()-1 );
+	const float mdc0 = clampF( md0, d2tDah0, d2tDah1 );
+	const float mdc1 = clampF( md1, d2tDah0, d2tDah1 );
+	const float ta = wa.d2t->getTime( mdc0, *wa.trck );
+	const float tb = wa.d2t->getTime( mdc1, *wa.trck );
+	if ( mIsUdf(ta) || mIsUdf(tb) )
+	    return;
+	lo = std::max( lo, (double)std::min( ta, tb ) );
+	hi = std::min( hi, (double)std::max( ta, tb ) );
+    };
+    if ( wa.ai )
+	restrictLog( wa.ai );
+    else
+    {
+	restrictLog( wa.vp );
+	restrictLog( wa.rho );
+    }
+    if ( hi<=lo )
+    {
+	err = QStringLiteral("井 %1 的测井曲线与时深模型没有重叠的时间段")
+		.arg( wellname );
+	return false;
+    }
+    wa.coverT0 = lo;
+    wa.coverT1 = hi;
+    return true;
+}
+
+struct SampleVals
+{
+    float	ai = 0.f, vp = 0.f, vs = 0.f, rho = 0.f, ratio = 1.73f;
+    bool	aiOk = false;
+};
+
+static float logValueAt( const Well::Log* lg, float dah, double scale )
+{
+    if ( !lg )
+	return mUdf(float);
+    const float v = lg->getValue( dah, true );
+    if ( mIsUdf(v) )
+	return mUdf(float);
+    return (float)( (double)v * scale );
+}
+
+static void sampleAt( const WellAccess& wa, double twt, SampleVals& sv )
+{
+    sv = SampleVals();
+    const float t = (float)clampD( twt, wa.coverT0, wa.coverT1 );
+    const float dah = wa.d2t->getDah( t, *wa.trck );
+    if ( mIsUdf(dah) )
+	return;
+
+    const float rho = logValueAt( wa.rho, dah, wa.rhoScale );
+    const float vp = logValueAt( wa.vp, dah, wa.vpScale );
+    const float vs = logValueAt( wa.vs, dah, wa.vsScale );
+    float ai = logValueAt( wa.ai, dah, wa.aiScale );
+
+    if ( wa.aiFromVpRho && !mIsUdf(vp) && !mIsUdf(rho) &&
+	 vp>100.f && rho>100.f )
+	ai = vp*rho;
+
+    if ( mIsUdf(ai) && !mIsUdf(vp) && vp>100.f )
+    {
+	const double r = !mIsUdf(rho) && rho>100.f
+		       ? (double)rho : 310.0*std::pow( (double)vp, 0.25 );
+	ai = (float)( (double)vp * r );
+    }
+    if ( mIsUdf(ai) || ai<=0.f )
+	return;
+
+    sv.ai = ai;
+    sv.aiOk = true;
+    if ( !mIsUdf(rho) && rho>0.f )	sv.rho = rho;
+    if ( !mIsUdf(vp) && vp>0.f )	sv.vp = vp;
+    if ( !mIsUdf(vs) && vs>0.f )	sv.vs = vs;
+
+    if ( sv.vp>100.f && sv.vs>100.f )
+    {
+	const float ratio = sv.vp/sv.vs;
+	sv.ratio = ( ratio>=1.1f && ratio<=3.2f )
+		 ? clampF( ratio, 1.2f, 2.8f ) : 1.73f;
+    }
+    else if ( sv.vp>100.f && sv.vs<=0.f )
+    {
+	sv.vs = sv.vp/1.73f;
+	sv.ratio = 1.73f;
+    }
+}
+
+static void computeRefl( const std::vector<float>& ai, std::vector<float>& refl )
+{
+    const int nz = (int)ai.size();
+    refl.assign( nz, 0.f );
+    for ( int i=0; i+1<nz; i++ )
+    {
+	const double a0 = std::max( (double)ai[i], 1.0 );
+	const double a1 = std::max( (double)ai[i+1], 1.0 );
+	refl[i] = (float)( (a1-a0)/(a1+a0) );
+    }
+}
+
+static void fillGapsLinear( std::vector<float>& v, const std::vector<unsigned char>* mask )
+{
+    const int n = (int)v.size();
+    int first = -1, last = -1;
+    for ( int i=0; i<n; i++ )
+    {
+	const bool ok = mask ? ((*mask)[i]!=0) : !mIsUdf(v[i]);
+	if ( ok )
+	{
+	    if ( first<0 ) first = i;
+	    last = i;
+	}
+    }
+    if ( first<0 )
+	return;
+    for ( int i=0; i<first; i++ )
+	v[i] = v[first];
+    for ( int i=last+1; i<n; i++ )
+	v[i] = v[last];
+    int prev = first;
+    for ( int i=first+1; i<=last; i++ )
+    {
+	const bool ok = mask ? ((*mask)[i]!=0) : !mIsUdf(v[i]);
+	if ( ok )
+	{
+	    if ( i-prev>1 )
+	    {
+		for ( int j=prev+1; j<i; j++ )
+		{
+		    const float f = (float)(j-prev)/(float)(i-prev);
+		    v[j] = v[prev]*(1.f-f) + v[i]*f;
+		}
+	    }
+	    prev = i;
+	}
+    }
+}
+
+static void smoothGauss( const std::vector<float>& in, float dt,
+			 float smooth_ms, std::vector<float>& out )
+{
+    const int n = (int)in.size();
+    out.resize( n );
+    const float sigma = dt>0.f ? (smooth_ms/1000.f)/dt : 0.f;
+    if ( sigma<0.5f )
+    {
+	out = in;
+	return;
+    }
+    const int rad = std::max( 1, (int)std::ceil( 3.f*sigma ) );
+    std::vector<float> ker( 2*rad+1 );
+    double ksum = 0.0;
+    for ( int j=-rad; j<=rad; j++ )
+    {
+	const double w = std::exp( -0.5*(double)j*(double)j /
+				   ((double)sigma*(double)sigma) );
+	ker[j+rad] = (float)w;
+	ksum += w;
+    }
+    for ( auto& k : ker )
+	k = (float)(k/ksum);
+    for ( int i=0; i<n; i++ )
+    {
+	double acc = 0.0;
+	for ( int j=-rad; j<=rad; j++ )
+	{
+	    int idx = i+j;
+	    if ( idx<0 ) idx = 0;
+	    if ( idx>=n ) idx = n-1;
+	    acc += (double)ker[j+rad]*(double)in[idx];
+	}
+	out[i] = (float)acc;
+    }
+}
+
+
+/*---------------- 地震体列举 / 几何信息 -------------------------------*/
+
+static bool parseMid( const QString& keystr, MultiID& mid )
+{
+    return mid.fromString( keystr.toUtf8().constData() );
+}
+
+static bool verifyTimeVolume( const IOObj& ioobj, QString& err )
+{
+    SeisIOObjInfo info( ioobj );
+    if ( !info.isOK() )
+    {
+	err = QStringLiteral("地震体不可用或不是有效数据集");
+	return false;
+    }
+    if ( info.is2D() )
+    {
+	err = QStringLiteral("仅支持三维地震体（2D 测线不支持）");
+	return false;
+    }
+    if ( !info.isTime() )
+    {
+	err = QStringLiteral("当前反演仅支持时间域 (TWT) 地震体");
+	return false;
+    }
+    return true;
+}
+
+
+/*---------------- 线性方程组求解 --------------------------------------*/
+
+static bool solveLinear( int n, std::vector<double>& A, std::vector<double>& b,
+			 std::vector<double>& x )
+{
+    // A: n x n row-major, destroyed
+    x.assign( n, 0.0 );
+    for ( int col=0; col<n; col++ )
+    {
+	int piv = col;
+	double best = std::fabs( A[(size_t)col*n + col] );
+	for ( int r=col+1; r<n; r++ )
+	{
+	    const double v = std::fabs( A[(size_t)r*n + col] );
+	    if ( v>best ) { best = v; piv = r; }
+	}
+	if ( best<1e-18 )
+	    return false;
+	if ( piv!=col )
+	{
+	    for ( int c=col; c<n; c++ )
+		std::swap( A[(size_t)col*n+c], A[(size_t)piv*n+c] );
+	    std::swap( b[col], b[piv] );
+	}
+	const double diag = A[(size_t)col*n + col];
+	for ( int r=col+1; r<n; r++ )
+	{
+	    const double f = A[(size_t)r*n + col]/diag;
+	    if ( f==0.0 )
+		continue;
+	    for ( int c=col; c<n; c++ )
+		A[(size_t)r*n + c] -= f*A[(size_t)col*n + c];
+	    b[r] -= f*b[col];
+	}
+    }
+    for ( int r=n-1; r>=0; r-- )
+    {
+	double acc = b[r];
+	for ( int c=r+1; c<n; c++ )
+	    acc -= A[(size_t)r*n + c]*x[c];
+	x[r] = acc/A[(size_t)r*n + r];
+    }
+    return true;
+}
+
+
+/*---------------- 单道反演 --------------------------------------------*/
+
+static void softThreshold( float v, float tau, float& out )
+{
+    if ( v>tau )	out = v-tau;
+    else if ( v < -tau )	out = v+tau;
+    else		out = 0.f;
+}
+
+static void invertTraceFISTA( const WaveletOp& op, const std::vector<float>& d,
+			      float noise_factor, int niter,
+			      std::vector<float>& r,
+			      std::vector<std::complex<float>>& buf,
+			      std::vector<float>& ftmp,
+			      std::vector<float>& grad,
+			      std::vector<float>& y,
+			      std::vector<float>& xnew,
+			      std::vector<float>& bt )
+{
+    const int nz = op.nz;
+    r.assign( nz, 0.f );
+    y.assign( nz, 0.f );
+    xnew.assign( nz, 0.f );
+    grad.assign( nz, 0.f );
+    ftmp.assign( nz, 0.f );
+    bt.assign( nz, 0.f );
+
+    // b = C^T d
+    op.apply( d.data(), bt.data(), true, buf );
+    float bmax = 0.f;
+    for ( float v : bt )
+	bmax = std::max( bmax, std::fabs(v) );
+    const float nf = noise_factor>1e-6f ? noise_factor : 1e-6f;
+    const float tau = nf*bmax;
+    const float step = op.norm2>0.f ? 1.f/op.norm2 : 0.f;
+
+    double t = 1.0;
+    for ( int it=0; it<niter; it++ )
+    {
+	// grad = C^T (C y - d)
+	op.apply( y.data(), ftmp.data(), false, buf );
+	for ( int k=0; k<nz; k++ )
+	    ftmp[k] -= d[k];
+	op.apply( ftmp.data(), grad.data(), true, buf );
+	for ( int k=0; k<nz; k++ )
+	{
+	    const float z = y[k] - step*grad[k];
+	    softThreshold( z, step*tau, xnew[k] );
+	}
+	const double tnew = 0.5*(1.0 + std::sqrt( 1.0 + 4.0*t*t ));
+	const float beta = (float)( (t-1.0)/tnew );
+	for ( int k=0; k<nz; k++ )
+	    y[k] = xnew[k] + beta*( xnew[k]-r[k] );
+	r.swap( xnew );
+	t = tnew;
+    }
+}
+
+static void invertTraceWiener( const WaveletOp& op, const std::vector<float>& d,
+			       float noise_factor, std::vector<float>& r,
+			       std::vector<std::complex<float>>& buf )
+{
+    const int nz = op.nz;
+    r.assign( nz, 0.f );
+    buf.resize( op.N );
+    for ( int i=0; i<op.N; i++ )
+	buf[i] = std::complex<float>( i<nz ? d[i] : 0.f, 0.f );
+    fftRadix2( buf, false );
+    const float nf = noise_factor>1e-6f ? noise_factor : 1e-6f;
+    const float eps = nf*op.norm2;
+    for ( int i=0; i<op.N; i++ )
+    {
+	const float p = std::norm( op.Wf[i] );
+	buf[i] = std::conj( op.Wf[i] ) * buf[i] / ( p + eps );
+    }
+    fftRadix2( buf, true );
+    for ( int i=0; i<nz; i++ )
+	r[i] = buf[i].real();
+}
+
+static float sampleTrcAt( const SeisTrc& trc, double t, double tstart,
+			  double tstep )
+{
+    const int n = trc.size();
+    if ( n<1 || tstep<=0.0 )
+	return 0.f;
+    const double pos = (t - tstart)/tstep;
+    if ( pos < -1e-4 || pos > (double)(n-1)+1e-4 )
+	return 0.f;
+    const double pc = clampD( pos, 0.0, (double)(n-1) );
+    const int i0 = std::min( n-1, (int)std::floor( pc+1e-9 ) );
+    const int i1 = std::min( n-1, i0+1 );
+    const float f = (float)( pc - (double)i0 );
+    const float v0 = trc.get( i0, 0 );
+    const float v1 = trc.get( i1, 0 );
+    return v0 + (v1-v0)*f;
+}
+
+} // anonymous namespace
+
+
+/*=======================================================================
+ 公开接口
+=======================================================================*/
+
+void GeoDevInv::listSeismicVolumes( std::vector<std::pair<QString,QString>>& out )
+{
+    out.clear();
+    const IOObjContext ctxt( uiSeisSel::ioContext( Seis::Vol, true ) );
+    const IODir iodir( ctxt.getSelKey() );
+    if ( iodir.isBad() )
+	return;
+    const IODirEntryList entries( iodir, ctxt );
+    for ( int idx=0; idx<entries.size(); idx++ )
+    {
+	const IOObj* ioobj = entries[idx]->ioobj_;
+	if ( !ioobj || !ioobj->isUserSelectable() )
+	    continue;
+	SeisIOObjInfo info( *ioobj );
+	if ( !info.isOK() || info.is2D() || !info.isTime() )
+	    continue;
+	TrcKeyZSampling tkzs;
+	if ( !info.getRanges(tkzs) )
+	    continue;
+	if ( tkzs.nrInl()<1 || tkzs.nrCrl()<1 || tkzs.nrZ()<1 )
+	    continue;
+	out.push_back( std::make_pair(
+	    QString::fromLatin1( ioobj->name().buf() ),
+	    QString::fromUtf8( ioobj->key().toString().buf() ) ) );
+    }
+}
+
+
+void GeoDevInv::listWellNames( QStringList& out )
+{
+    out.clear();
+    BufferStringSet nms;
+    Well::Man::getWellNames( nms, false );
+    for ( int i=0; i<nms.size(); i++ )
+	out.append( QString::fromLocal8Bit( nms.get(i).buf() ) );
+    out.sort( Qt::CaseInsensitive );
+}
+
+
+bool GeoDevInv::getWellLocation( const QString& wellname, double& x, double& y,
+				 int& inl, int& crl, QString& err )
+{
+    WellAccess wa;
+    if ( !openWell( wellname, wa, err ) )
+	return false;
+    x = wa.coord.x_;
+    y = wa.coord.y_;
+    inl = wa.inl;
+    crl = wa.crl;
+    return true;
+}
+
+
+bool GeoDevInv::getSeismicInfo( const QString& seikey,
+				double& z0, double& z1, double& dz,
+				int& inl0, int& inl1, int& inlstep,
+				int& crl0, int& crl1, int& crlstep,
+				QString& err )
+{
+    MultiID mid;
+    if ( !parseMid(seikey, mid) )
+    {
+	err = QStringLiteral("无效的地震体标识 (MultiID)");
+	return false;
+    }
+    PtrMan<IOObj> ioobj = IOM().get( mid );
+    if ( !ioobj )
+    {
+	err = QStringLiteral("工区数据库中找不到该地震体");
+	return false;
+    }
+    if ( !verifyTimeVolume(*ioobj, err) )
+	return false;
+    SeisIOObjInfo info( *ioobj );
+    TrcKeyZSampling tkzs;
+    if ( !info.getRanges(tkzs) )
+    {
+	err = QStringLiteral("无法读取地震体范围");
+	return false;
+    }
+    const StepInterval<int> inlrg = tkzs.hsamp_.inlRange();
+    const StepInterval<int> crlrg = tkzs.hsamp_.crlRange();
+    inl0 = inlrg.start_;
+    inl1 = inlrg.stop_;
+    inlstep = inlrg.step_>0 ? inlrg.step_ : 1;
+    crl0 = crlrg.start_;
+    crl1 = crlrg.stop_;
+    crlstep = crlrg.step_>0 ? crlrg.step_ : 1;
+    z0 = tkzs.zsamp_.start_;
+    z1 = tkzs.zsamp_.stop_;
+    dz = tkzs.zsamp_.step_;
+    if ( dz<=0.0 && tkzs.nrZ()>1 )
+	dz = (z1-z0)/(double)(tkzs.nrZ()-1);
+    if ( dz<=0.0 )
+    {
+	err = QStringLiteral("地震体 Z 采样间隔无效");
+	return false;
+    }
+    // 防御：若某构建/格式把时间以毫秒存放（dz 约 2~16），统一成秒
+    if ( dz>0.1 || std::fabs(z0)>100.0 )
+    {
+	z0 /= 1000.0;
+	z1 /= 1000.0;
+	dz /= 1000.0;
+    }
+    return true;
+}
+
+
+bool GeoDevInv::loadWellLogs( const QString& wellname, const Grid3D& grid,
+			      WellProfile& prof, QString& err )
+{
+    prof = WellProfile();
+    prof.name = wellname;
+    prof.dt = grid.dt;
+    const int nz = grid.nz;
+    if ( nz<2 )
+    {
+	err = QStringLiteral("网格 Z 样点数过小");
+	return false;
+    }
+    WellAccess wa;
+    if ( !openWell( wellname, wa, err ) )
+	return false;
+
+    prof.x = wa.coord.x_;
+    prof.y = wa.coord.y_;
+    prof.inl = wa.inl;
+    prof.crl = wa.crl;
+    prof.logsFound = wa.logsFound;
+
+    prof.time.resize( nz );
+    prof.ai.resize( nz );
+    prof.vp.resize( nz );
+    prof.vs.resize( nz );
+    prof.rho.resize( nz );
+    prof.ratio.assign( nz, 1.73f );
+    std::vector<unsigned char> valid( nz, 0 );
+    for ( int k=0; k<nz; k++ )
+    {
+	const double t = (double)grid.t0 + (double)k*(double)grid.dt;
+	prof.time[k] = (float)t;
+	SampleVals sv;
+	sampleAt( wa, t, sv );
+	if ( !sv.aiOk )
+	    continue;
+	valid[k] = 1;
+	prof.ai[k] = sv.ai;
+	prof.vp[k] = sv.vp;
+	prof.vs[k] = sv.vs;
+	prof.rho[k] = sv.rho;
+	prof.ratio[k] = sv.ratio;
+    }
+    int nvalid = 0;
+    for ( auto b : valid )
+	nvalid += b ? 1 : 0;
+    if ( nvalid<2 )
+    {
+	err = QStringLiteral("井 %1 在给定时间窗内没有有效的阻抗数据").arg(wellname);
+	return false;
+    }
+    fillGapsLinear( prof.ai, &valid );
+    fillGapsLinear( prof.vp, &valid );
+    fillGapsLinear( prof.vs, &valid );
+    fillGapsLinear( prof.rho, &valid );
+    fillGapsLinear( prof.ratio, &valid );
+    computeRefl( prof.ai, prof.refl );
+    prof.ok = true;
+    return true;
+}
+
+
+bool GeoDevInv::buildWellTie( const QString& wellname, const QString& seikey,
+			      float tmin, float tmax, int wlen, int maxlag,
+			      double damping, WellProfile& prof, QString& report )
+{
+    prof = WellProfile();
+    prof.name = wellname;
+
+    double sz0 = 0., sz1 = 0., sdz = 0.;
+    int inl0 = 0, inl1 = 0, inls = 1, crl0 = 0, crl1 = 0, crls = 1;
+    QString err;
+    if ( !getSeismicInfo( seikey, sz0, sz1, sdz,
+			  inl0, inl1, inls, crl0, crl1, crls, err ) )
+    {
+	report = QStringLiteral("地震体检查失败：%1").arg( err );
+	return false;
+    }
+
+    WellAccess wa;
+    if ( !openWell( wellname, wa, err ) )
+    {
+	report = err;
+	return false;
+    }
+
+    const int L = std::max( 5, wlen );
+    const double dt = sdz;
+    prof.dt = (float)dt;
+
+    //---- 标定时间窗：用户时间窗 ∩ 测井与 D2T 有效覆盖，并对齐地震网格 --
+    const double tA = std::max( (double)tmin, wa.coverT0 );
+    const double tB = std::min( (double)tmax, wa.coverT1 );
+    int k0 = (int)std::ceil( (tA - sz0)/dt - 1e-4 );
+    int k1 = (int)std::floor( (tB - sz0)/dt + 1e-4 );
+    k0 = std::max( k0, 0 );
+    const int kzmax = (int)std::floor( (sz1 - sz0)/dt + 0.5 );
+    k1 = std::min( k1, kzmax );
+    const int nz = k1-k0+1;
+    if ( nz < std::max( L*2, 24 ) )
+    {
+	report = QStringLiteral("标定时间窗过短：井 %1 有效覆盖 %2~%3 s，"
+				"所选窗 %4~%5 s，仅剩 %6 个采样点 (子波长度 %7)")
+		.arg( wellname )
+		.arg( wa.coverT0, 0, 'f', 3 ).arg( wa.coverT1, 0, 'f', 3 )
+		.arg( tmin, 0, 'f', 3 ).arg( tmax, 0, 'f', 3 )
+		.arg( nz ).arg( L );
+	return false;
+    }
+    const double tstart = sz0 + k0*dt;
+
+    //---- 采样测井曲线 ----------------------------------------------
+    prof.time.resize( nz );
+    prof.ai.resize( nz );
+    prof.vp.resize( nz );
+    prof.vs.resize( nz );
+    prof.rho.resize( nz );
+    prof.ratio.assign( nz, 1.73f );
+    std::vector<unsigned char> valid( nz, 0 );
+    for ( int k=0; k<nz; k++ )
+    {
+	const double t = tstart + k*dt;
+	prof.time[k] = (float)t;
+	SampleVals sv;
+	sampleAt( wa, t, sv );
+	if ( !sv.aiOk )
+	    continue;
+	valid[k] = 1;
+	prof.ai[k] = sv.ai;
+	prof.vp[k] = sv.vp;
+	prof.vs[k] = sv.vs;
+	prof.rho[k] = sv.rho;
+	prof.ratio[k] = sv.ratio;
+    }
+    int nvalid = 0;
+    for ( auto b : valid )
+	nvalid += b ? 1 : 0;
+    if ( nvalid < std::max( L, 24 ) )
+    {
+	report = QStringLiteral("有效测井采样过少（%1 / %2）").arg(nvalid).arg(nz);
+	return false;
+    }
+    fillGapsLinear( prof.ai, &valid );
+    fillGapsLinear( prof.vp, &valid );
+    fillGapsLinear( prof.vs, &valid );
+    fillGapsLinear( prof.rho, &valid );
+    fillGapsLinear( prof.ratio, &valid );
+    prof.logsFound = wa.logsFound;
+    prof.x = wa.coord.x_;
+    prof.y = wa.coord.y_;
+    prof.inl = wa.inl;
+    prof.crl = wa.crl;
+    prof.shift_ms = 0.f;
+    prof.corr = 0.f;
+    prof.peak_freq = 0.f;
+
+    computeRefl( prof.ai, prof.refl );
+
+    //---- 读取井旁地震道 --------------------------------------------
+    MultiID mid;
+    if ( !parseMid(seikey, mid) )
+    {
+	report = QStringLiteral("无效地震体标识");
+	return false;
+    }
+    SeisTrcReader rdr( mid, Seis::Vol );
+    rdr.forceFloatData();
+    if ( !rdr.prepareWork() )
+    {
+	report = QStringLiteral("无法打开地震体读取器");
+	return false;
+    }
+    std::vector<float> seis( nz, 0.f );
+    bool found = false;
+    {
+	SeisTrc trc;
+	while ( rdr.get(trc) )
+	{
+	    const BinID bid = trc.info().binID();
+	    if ( bid.inl()!=wa.inl || bid.crl()!=wa.crl )
+		continue;
+	    const double st = trc.info().sampling_.start_;
+	    const double sdt = trc.info().sampling_.step_;
+	    for ( int k=0; k<nz; k++ )
+		seis[k] = sampleTrcAt( trc, tstart+k*dt, st, sdt );
+	    found = true;
+	    break;
+	}
+    }
+    if ( !found )
+    {
+	report = QStringLiteral("地震体中找不到井位 (inline=%1, xline=%2) 的地震道")
+		.arg( wa.inl ).arg( wa.crl );
+	return false;
+    }
+    prof.seis = seis;
+
+    //---- 子波提取：时移搜索 + 正则化最小二乘 ------------------------
+    std::vector<float> bestW;
+    double bestCorr = -2.0;
+    int bestShift = 0;
+    std::vector<float> bestSyn( nz, 0.f );
+
+    for ( int s=-maxlag; s<=maxlag; s++ )
+    {
+	const int nlo = std::max( 0, s + L - 1 );
+	const int nhi = std::min( nz - 1, nz - 1 + s );
+	if ( nhi - nlo + 1 < std::max( 2*L, 16 ) )
+	    continue;
+
+	std::vector<double> A( (size_t)L*L, 0.0 );
+	std::vector<double> b( L, 0.0 );
+	for ( int n=nlo; n<=nhi; n++ )
+	{
+	    const double dv = (double)seis[n];
+	    for ( int j=0; j<L; j++ )
+	    {
+		const int rjIdx = n - s - j;
+		const double rj = ( rjIdx>=0 && rjIdx<nz )
+				? (double)prof.refl[rjIdx] : 0.0;
+		b[j] += rj*dv;
+		for ( int k=0; k<=j; k++ )
+		{
+		    const int rkIdx = n - s - k;
+		    const double rk = ( rkIdx>=0 && rkIdx<nz )
+				    ? (double)prof.refl[rkIdx] : 0.0;
+		    A[(size_t)j*L + k] += rj*rk;
+		}
+	    }
+	}
+	double tr = 0.0;
+	for ( int j=0; j<L; j++ )
+	    tr += A[(size_t)j*L + j];
+	if ( tr<=0.0 )
+	    continue;
+	const double damp = std::max( damping, 1e-6 )*tr/(double)L;
+	for ( int j=0; j<L; j++ )
+	{
+	    A[(size_t)j*L + j] += damp;
+	    for ( int k=0; k<j; k++ )
+		A[(size_t)k*L + j] = A[(size_t)j*L + k];
+	}
+	std::vector<double> w;
+	if ( !solveLinear( L, A, b, w ) )
+	    continue;
+
+	// 合成记录与相关系数
+	std::vector<float> syn( nz, 0.f );
+	for ( int n=nlo; n<=nhi; n++ )
+	{
+	    double acc = 0.0;
+	    for ( int j=0; j<L; j++ )
+	    {
+		const int rjIdx = n - s - j;
+		if ( rjIdx>=0 && rjIdx<nz )
+		    acc += w[j]*(double)prof.refl[rjIdx];
+	    }
+	    syn[n] = (float)acc;
+	}
+	double sx=0, sy=0, sxx=0, syy=0, sxy=0;
+	const int cnt = nhi-nlo+1;
+	for ( int n=nlo; n<=nhi; n++ )
+	{
+	    const double x = (double)syn[n];
+	    const double y = (double)seis[n];
+	    sx += x; sy += y; sxx += x*x; syy += y*y; sxy += x*y;
+	}
+	const double varx = sxx - sx*sx/(double)cnt;
+	const double vary = syy - sy*sy/(double)cnt;
+	if ( varx<=0.0 || vary<=0.0 )
+	    continue;
+	const double corr = (sxy - sx*sy/(double)cnt) /
+			    std::sqrt( varx*vary );
+	if ( corr>bestCorr )
+	{
+	    bestCorr = corr;
+	    bestShift = s;
+	    bestW.resize( L );
+	    for ( int j=0; j<L; j++ )
+		bestW[j] = (float)w[j];
+	    bestSyn = syn;
+	}
+    }
+
+    if ( bestW.empty() )
+    {
+	report = QStringLiteral("子波提取失败：测井反射系数或井旁地震道能量为零");
+	return false;
+    }
+
+    // 完整长度合成记录（含边缘外推）
+    std::vector<float> synFull( nz, 0.f );
+    for ( int n=0; n<nz; n++ )
+    {
+	double acc = 0.0;
+	for ( int j=0; j<L; j++ )
+	{
+	    const int rjIdx = n - bestShift - j;
+	    if ( rjIdx>=0 && rjIdx<nz )
+		acc += (double)bestW[j]*(double)prof.refl[rjIdx];
+	}
+	synFull[n] = (float)acc;
+    }
+
+    prof.wavelet = bestW;
+    prof.syn = synFull;
+    prof.corr = (float)bestCorr;
+    prof.shift_ms = (float)((double)bestShift*dt*1000.0);
+
+    // 子波主频（零填充 FFT 幅度谱）
+    {
+	const int NF = 1024;
+	double bestAmp = -1.0;
+	int bestK = 0;
+	for ( int k=1; k<=NF/2; k++ )
+	{
+	    double re = 0.0, im = 0.0;
+	    for ( int j=0; j<L; j++ )
+	    {
+		const double ang = 2.0*PI*(double)k*(double)j/(double)NF;
+		re += (double)bestW[j]*std::cos( ang );
+		im -= (double)bestW[j]*std::sin( ang );
+	    }
+	    const double amp = re*re + im*im;
+	    if ( amp>bestAmp )
+	    {
+		bestAmp = amp;
+		bestK = k;
+	    }
+	}
+	prof.peak_freq = (float)((double)bestK/((double)NF*dt));
+    }
+
+    prof.ok = true;
+
+    QString rpt;
+    rpt += QStringLiteral("井震标定结果\n");
+    rpt += QStringLiteral("  井：%1  (inline=%2, xline=%3, x=%4, y=%5)\n")
+		.arg( wellname ).arg( wa.inl ).arg( wa.crl )
+		.arg( wa.coord.x_, 0, 'f', 1 ).arg( wa.coord.y_, 0, 'f', 1 );
+    rpt += QStringLiteral("  地震体：%1\n").arg( seikey );
+    rpt += QStringLiteral("  测井曲线：%1\n").arg( wa.logsFound.join(", ") );
+    rpt += QStringLiteral("  标定窗口：%1 ~ %2 s，dt=%3 ms，%4 样点\n")
+		.arg( tstart, 0, 'f', 3 )
+		.arg( tstart+(nz-1)*dt, 0, 'f', 3 )
+		.arg( dt*1000.0, 0, 'f', 2 ).arg( nz );
+    rpt += QStringLiteral("  子波长度：%1 点，时移搜索 ±%2 样点，阻尼 %3\n")
+		.arg( L ).arg( maxlag ).arg( damping, 0, 'f', 4 );
+    rpt += QStringLiteral("  提取时移：%1 ms，主频：%2 Hz\n")
+		.arg( prof.shift_ms, 0, 'f', 2 )
+		.arg( prof.peak_freq, 0, 'f', 1 );
+    rpt += QStringLiteral("  合成记录相关系数：%1（%2 样点有效）\n")
+		.arg( prof.corr, 0, 'f', 4 ).arg( nvalid );
+    rpt += QStringLiteral("  子波样点：");
+    for ( int j=0; j<L; j++ )
+    {
+	if ( j>0 ) rpt += QStringLiteral(", ");
+	rpt += QString::number( bestW[j], 'g', 5 );
+    }
+    rpt += QStringLiteral("\n");
+    report = rpt;
+    return true;
+}
+
+
+bool GeoDevInv::buildLowFreqModel( const Grid3D& grid,
+				   const QStringList& wellnames,
+				   float smooth_ms, double idw_power,
+				   LowFreqModel& model, QString& report )
+{
+    model = LowFreqModel();
+    if ( wellnames.isEmpty() )
+    {
+	report = QStringLiteral("低频模型：没有可用井");
+	return false;
+    }
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<2 )
+    {
+	report = QStringLiteral("低频模型：网格无效");
+	return false;
+    }
+    QElapsedTimer tm;
+    tm.start();
+
+    struct WellProf
+    {
+	QString			name;
+	double			x = 0., y = 0.;
+	int				inl = 0, crl = 0;
+	std::vector<float>	lnai;
+	std::vector<float>	ratio;
+	QString			logs;
+	double			aiMean = 0.;
+	float			ratioMin = 0.f, ratioMax = 0.f;
+    };
+    std::vector<WellProf> wps;
+    QStringList skipped;
+    for ( const QString& wn : wellnames )
+    {
+	WellProfile p;
+	QString err;
+	if ( !loadWellLogs( wn, grid, p, err ) )
+	{
+	    skipped.append( QStringLiteral("%1(%2)").arg(wn).arg(err) );
+	    continue;
+	}
+	WellProf wp;
+	wp.name = wn;
+	wp.x = p.x; wp.y = p.y;
+	wp.inl = p.inl; wp.crl = p.crl;
+	wp.logs = p.logsFound.join(QStringLiteral(", "));
+	double aiSum = 0.0;
+	float rmn = 1e30f, rmx = -1e30f;
+	for ( int k=0; k<grid.nz; k++ )
+	{
+	    aiSum += (double)p.ai[k];
+	    rmn = std::min( rmn, p.ratio[k] );
+	    rmx = std::max( rmx, p.ratio[k] );
+	}
+	wp.aiMean = aiSum/(double)grid.nz;
+	wp.ratioMin = rmn;
+	wp.ratioMax = rmx;
+	std::vector<float> lnai( grid.nz );
+	for ( int k=0; k<grid.nz; k++ )
+	    lnai[k] = (float)std::log( std::max( (double)p.ai[k], 1.0 ) );
+	smoothGauss( lnai, grid.dt, smooth_ms, wp.lnai );
+	smoothGauss( p.ratio, grid.dt, smooth_ms, wp.ratio );
+	wps.push_back( wp );
+    }
+    if ( wps.empty() )
+    {
+	report = QStringLiteral("低频模型：所有井读取失败：%1")
+			.arg( skipped.join("; ") );
+	return false;
+    }
+
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    const int nz = grid.nz;
+    model.grid = grid;
+    model.ln_ai.resize( grid.total() );
+    model.vpvs.resize( grid.total() );
+
+    const double pw = clampD( idw_power, 0.5, 6.0 );
+    float lnMin = 1e30f, lnMax = -1e30f, rMin = 1e30f, rMax = -1e30f;
+    for ( int il=0; il<ninl; il++ )
+    {
+	const int inl = grid.inl0 + il*grid.inlstep;
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    const int crl = grid.crl0 + ic*grid.crlstep;
+	    const Coord crd = SI().transform( BinID(inl,crl) );
+	    std::vector<double> wts( wps.size(), 0.0 );
+	    double wsum = 0.0;
+	    for ( size_t iw=0; iw<wps.size(); iw++ )
+	    {
+		const double dx = crd.x_ - wps[iw].x;
+		const double dy = crd.y_ - wps[iw].y;
+		const double dist = std::sqrt( dx*dx + dy*dy );
+		const double w = 1.0/std::pow( dist + 25.0, pw );
+		wts[iw] = w;
+		wsum += w;
+	    }
+	    if ( wsum<=0.0 )
+		continue;
+	    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		double sla = 0.0, sr = 0.0;
+		for ( size_t iw=0; iw<wps.size(); iw++ )
+		{
+		    const double w = wts[iw]/wsum;
+		    sla += w*(double)wps[iw].lnai[k];
+		    sr  += w*(double)wps[iw].ratio[k];
+		}
+		const float lna = (float)sla;
+		const float r = clampF( (float)sr, 1.2f, 2.8f );
+		model.ln_ai[base+k] = lna;
+		model.vpvs[base+k] = r;
+		lnMin = std::min( lnMin, lna );
+		lnMax = std::max( lnMax, lna );
+		rMin = std::min( rMin, r );
+		rMax = std::max( rMax, r );
+	    }
+	}
+    }
+    model.ok = true;
+
+    const double aiMin = std::exp( (double)lnMin );
+    const double aiMax = std::exp( (double)lnMax );
+    QString rpt;
+    rpt += QStringLiteral("井控低频模型\n");
+    rpt += QStringLiteral("  网格：inline %1..%2 step %3 (%4)，"
+			  "xline %5..%6 step %7 (%8)，z %9 样点，dt=%10 ms\n")
+		.arg( grid.inl0 ).arg( grid.inl1 ).arg( grid.inlstep ).arg( ninl )
+		.arg( grid.crl0 ).arg( grid.crl1 ).arg( grid.crlstep ).arg( ncrl )
+		.arg( nz ).arg( grid.dt*1000.f, 0, 'f', 2 );
+    rpt += QStringLiteral("  参与井 (%1)：").arg( wps.size() );
+    for ( size_t iw=0; iw<wps.size(); iw++ )
+    {
+	if ( iw>0 ) rpt += QStringLiteral(", ");
+	rpt += QStringLiteral("%1 (inl=%2, crl=%3)")
+		.arg( wps[iw].name ).arg( wps[iw].inl ).arg( wps[iw].crl );
+    }
+    rpt += QStringLiteral("\n");
+    for ( size_t iw=0; iw<wps.size(); iw++ )
+    {
+	rpt += QStringLiteral("    %1: 平均 AI %2e6, Vp/Vs %3~%4, 曲线[%5]\n")
+		.arg( wps[iw].name )
+		.arg( wps[iw].aiMean/1e6, 0, 'f', 3 )
+		.arg( wps[iw].ratioMin, 0, 'f', 3 )
+		.arg( wps[iw].ratioMax, 0, 'f', 3 )
+		.arg( wps[iw].logs );
+    }
+    if ( !skipped.isEmpty() )
+	rpt += QStringLiteral("  跳过：%1\n").arg( skipped.join("; ") );
+    rpt += QStringLiteral("  平滑：%1 ms（高斯），IDW 幂次：%2\n")
+		.arg( smooth_ms, 0, 'f', 1 ).arg( pw, 0, 'f', 2 );
+    rpt += QStringLiteral("  背景 ln(AI) 范围：%1 ~ %2（AI约 %3e6 ~ %4e6）\n")
+		.arg( lnMin, 0, 'f', 3 ).arg( lnMax, 0, 'f', 3 )
+		.arg( aiMin/1e6, 0, 'f', 3 ).arg( aiMax/1e6, 0, 'f', 3 );
+    rpt += QStringLiteral("  背景 Vp/Vs 范围：%1 ~ %2\n")
+		.arg( rMin, 0, 'f', 3 ).arg( rMax, 0, 'f', 3 );
+    rpt += QStringLiteral("  耗时：%1 s\n").arg( tm.elapsed()/1000.0, 0, 'f', 2 );
+    report = rpt;
+    return true;
+}
+
+
+bool GeoDevInv::runInversion( const QString& seikey, const Grid3D& grid,
+			      const std::vector<float>& wavelet,
+			      int wavelet_shift,
+			      float noise_factor, int niter,
+			      const LowFreqModel& lf,
+			      const WellProfile* tie,
+			      InversionResult& res, QString& report,
+			      const std::function<void(int,int)>& progress )
+{
+    res = InversionResult();
+    res.grid = grid;
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<2 )
+    {
+	report = QStringLiteral("反演：网格无效");
+	return false;
+    }
+    if ( wavelet.empty() )
+    {
+	report = QStringLiteral("反演：缺少子波（请先做井震标定与子波提取）");
+	return false;
+    }
+    if ( !lf.ok || lf.ln_ai.size()!=grid.total() ||
+	 lf.vpvs.size()!=grid.total() )
+    {
+	report = QStringLiteral("反演：低频模型缺失或与网格尺寸不一致");
+	return false;
+    }
+    if ( lf.grid.ninl()!=grid.ninl() || lf.grid.ncrl()!=grid.ncrl() ||
+	 lf.grid.nz!=grid.nz || lf.grid.inl0!=grid.inl0 ||
+	 lf.grid.crl0!=grid.crl0 )
+    {
+	report = QStringLiteral("反演：低频模型网格与反演网格不一致");
+	return false;
+    }
+
+    MultiID mid;
+    if ( !parseMid(seikey, mid) )
+    {
+	report = QStringLiteral("反演：无效地震体标识");
+	return false;
+    }
+    PtrMan<IOObj> ioobj = IOM().get( mid );
+    if ( !ioobj )
+    {
+	report = QStringLiteral("反演：工区数据库中找不到地震体");
+	return false;
+    }
+    QString err;
+    if ( !verifyTimeVolume(*ioobj, err) )
+    {
+	report = QStringLiteral("反演：%1").arg( err );
+	return false;
+    }
+
+    QElapsedTimer tm;
+    tm.start();
+
+    WaveletOp op;
+    op.init( grid.nz, wavelet, wavelet_shift );
+    if ( op.norm2<=0.f )
+    {
+	report = QStringLiteral("反演：子波无效（能量为零）");
+	return false;
+    }
+
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    const int nz = grid.nz;
+    const size_t total = grid.total();
+    res.ai.assign( total, 0.f );
+    res.vpvs.assign( total, 1.73f );
+    std::vector<unsigned char> done( total, 0 );
+
+    const bool fista = niter>0;
+    res.alg = fista
+	? QStringLiteral("FISTA 稀疏脉冲 (L1 + soft-threshold, %1 次迭代)").arg(niter)
+	: QStringLiteral("频域 Wiener 正则化 (noise_factor=%1)")
+		.arg( noise_factor, 0, 'f', 3 );
+
+    std::vector<std::complex<float>> buf;
+    std::vector<float> ftmp, grad, ybuf, xnew, bt, d, r, aiTrace;
+    int nprocessed = 0;
+
+    SeisTrcReader rdr( mid, Seis::Vol );
+    rdr.forceFloatData();
+    if ( !rdr.prepareWork() )
+    {
+	report = QStringLiteral("反演：无法打开地震体读取器");
+	return false;
+    }
+
+    double sumAi = 0.0;
+    int nAi = 0;
+    float aiMin = 1e30f, aiMax = -1e30f;
+    float rMin = 1e30f, rMax = -1e30f;
+
+    SeisTrc trc;
+    while ( rdr.get(trc) )
+    {
+	const BinID bid = trc.info().binID();
+	const int di = bid.inl() - grid.inl0;
+	const int dc = bid.crl() - grid.crl0;
+	if ( di<0 || dc<0 )
+	    continue;
+	if ( di%grid.inlstep!=0 || dc%grid.crlstep!=0 )
+	    continue;
+	const int il = di/grid.inlstep;
+	const int ic = dc/grid.crlstep;
+	if ( il>=ninl || ic>=ncrl )
+	    continue;
+	const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+
+	//---- 取地震道并重采样到网格 z --------------------------------
+	const double st = trc.info().sampling_.start_;
+	const double sdt = trc.info().sampling_.step_;
+	d.resize( nz );
+	for ( int k=0; k<nz; k++ )
+	{
+	    const double t = (double)grid.t0 + (double)k*(double)grid.dt;
+	    d[k] = sampleTrcAt( trc, t, st, sdt );
+	}
+
+	//---- 逐道反演 -------------------------------------------------
+	if ( fista )
+	    invertTraceFISTA( op, d, noise_factor, niter, r,
+			      buf, ftmp, grad, ybuf, xnew, bt );
+	else
+	    invertTraceWiener( op, d, noise_factor, r, buf );
+
+	// 反射系数去均值，避免积分漂移（低频趋势由背景模型提供）
+	double rmean = 0.0;
+	for ( float v : r ) rmean += v;
+	rmean /= (double)nz;
+
+	aiTrace.resize( nz );
+	double cum = 0.0;
+	for ( int k=0; k<nz; k++ )
+	{
+	    if ( k>0 )
+		cum += 2.0*((double)r[k-1] - rmean);
+	    const double lfai = std::exp( (double)lf.ln_ai[base+k] );
+	    double a = lfai * std::exp( clampD( cum, -0.8, 0.8 ) );
+	    a = clampD( a, lfai*0.45, lfai*2.0 );
+	    const float af = (float)a;
+	    res.ai[base+k] = af;
+	    const float rr = lf.vpvs[base+k];
+	    res.vpvs[base+k] = rr;
+	    done[base+k] = 1;
+	    aiMin = std::min( aiMin, af );
+	    aiMax = std::max( aiMax, af );
+	    rMin = std::min( rMin, rr );
+	    rMax = std::max( rMax, rr );
+	    sumAi += (double)af;
+	    nAi++;
+	}
+	nprocessed++;
+	if ( progress && (nprocessed%8)==0 )
+	    progress( nprocessed, (int)grid.ntr() );
+    }
+
+    if ( nprocessed<1 )
+    {
+	report = QStringLiteral("反演：读取到 0 道（地震体与网格范围不重叠）");
+	return false;
+    }
+    // 未读到/缺失道用低频模型补齐
+    size_t nmissing = 0;
+    for ( size_t idx=0; idx<total; idx++ )
+    {
+	if ( done[idx] ) continue;
+	res.ai[idx] = (float)std::exp( (double)lf.ln_ai[idx] );
+	res.vpvs[idx] = lf.vpvs[idx];
+	nmissing++;
+    }
+
+    res.ok = true;
+    res.ai_min = aiMin;
+    res.ai_max = aiMax;
+    res.ai_mean = nAi>0 ? (float)(sumAi/(double)nAi) : 0.f;
+    res.ratio_min = rMin;
+    res.ratio_max = rMax;
+    res.elapsed_s = tm.elapsed()/1000.0;
+
+    //---- 井点质控：在井旁位置独立反演一道并与测井 AI 对比 ----------
+    double wellCorr = 0.0, wellRmse = 0.0;
+    int wellN = 0;
+    QString qcStr = QStringLiteral("  （未提供标定井，跳过）");
+    if ( tie && tie->ok && !tie->seis.empty() )
+    {
+	// 用井点所在（或最近）网格位置的背景低频模型
+	int bil = (int)std::llround( (double)(tie->inl - grid.inl0) /
+				     (double)grid.inlstep );
+	int bic = (int)std::llround( (double)(tie->crl - grid.crl0) /
+				     (double)grid.crlstep );
+	bil = std::max( 0, std::min( ninl-1, bil ) );
+	bic = std::max( 0, std::min( ncrl-1, bic ) );
+	const size_t base = (size_t)( bil*ncrl + bic )*(size_t)nz;
+
+	const int tnz = (int)tie->time.size();
+	const double tTie0 = tnz>0 ? (double)tie->time[0] : 0.0;
+	const double tTieDt = (double)tie->dt;
+	std::vector<float> dw( nz, 0.f );
+	std::vector<unsigned char> inRg( nz, 0 );
+	int nrg = 0;
+	for ( int k=0; k<nz; k++ )
+	{
+	    if ( tnz<2 || tTieDt<=0.0 )
+		break;
+	    const double t = (double)grid.t0 + (double)k*(double)grid.dt;
+	    const double pos = (t - tTie0)/tTieDt;
+	    if ( pos<0.0 || pos>(double)(tnz-1) )
+		continue;
+	    inRg[k] = 1;
+	    nrg++;
+	    const int i0 = std::min( tnz-1, (int)std::floor(pos) );
+	    const int i1 = std::min( tnz-1, i0+1 );
+	    const double f = pos - (double)i0;
+	    dw[k] = (float)( (double)tie->seis[i0]*(1.0-f) +
+			     (double)tie->seis[i1]*f );
+	}
+	if ( nrg>=8 )
+	{
+	    std::vector<float> rw;
+	    if ( fista )
+		invertTraceFISTA( op, dw, noise_factor, niter, rw,
+				  buf, ftmp, grad, ybuf, xnew, bt );
+	    else
+		invertTraceWiener( op, dw, noise_factor, rw, buf );
+	    double rmean = 0.0;
+	    for ( float v : rw ) rmean += v;
+	    rmean /= (double)nz;
+
+	    std::vector<double> x, yv;
+	    x.reserve( nrg );
+	    yv.reserve( nrg );
+	    double cum = 0.0;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		if ( k>0 )
+		    cum += 2.0*((double)rw[k-1] - rmean);
+		if ( !inRg[k] )
+		    continue;
+		const double t = (double)grid.t0 + (double)k*(double)grid.dt;
+		const double pos = (t - tTie0)/tTieDt;
+		if ( pos<0.0 || pos>(double)(tnz-1) )
+		    continue;
+		const int i0 = std::min( tnz-1, (int)std::floor(pos) );
+		const int i1 = std::min( tnz-1, i0+1 );
+		const double f = pos - (double)i0;
+		const double wv = (double)tie->ai[i0]*(1.0-f) +
+				  (double)tie->ai[i1]*f;
+		if ( wv<=0.0 )
+		    continue;
+		const double lfai = std::exp( (double)lf.ln_ai[base+k] );
+		double a = lfai*std::exp( clampD(cum,-0.8,0.8) );
+		a = clampD( a, lfai*0.45, lfai*2.0 );
+		x.push_back( a );
+		yv.push_back( wv );
+	    }
+	    const int n = (int)x.size();
+	    if ( n>=8 )
+	    {
+		double sx=0, sy=0, sxx=0, syy=0, sxy=0;
+		for ( int i=0; i<n; i++ )
+		{
+		    sx += x[i]; sy += yv[i];
+		    sxx += x[i]*x[i]; syy += yv[i]*yv[i];
+		    sxy += x[i]*yv[i];
+		}
+		const double vx = sxx - sx*sx/(double)n;
+		const double vy = syy - sy*sy/(double)n;
+		if ( vx>0.0 && vy>0.0 )
+		    wellCorr = (sxy - sx*sy/(double)n)/std::sqrt(vx*vy);
+		double mse = 0.0;
+		for ( int i=0; i<n; i++ )
+		{
+		    const double rel = (x[i]-yv[i])/yv[i];
+		    mse += rel*rel;
+		}
+		wellRmse = std::sqrt( mse/(double)n )*100.0;
+		wellN = n;
+		qcStr = QStringLiteral("  井点质控：井位 (%1,%2) 独立反演一道，"
+				       "与测井 AI 相关系数 %3，相对 RMSE %4%，"
+				       "%5 样点")
+			.arg( tie->inl ).arg( tie->crl )
+			.arg( wellCorr, 0, 'f', 4 )
+			.arg( wellRmse, 0, 'f', 2 ).arg( n );
+	    }
+	}
+    }
+    res.well_corr = wellCorr;
+    res.well_rmse = wellRmse;
+    res.well_n = wellN;
+
+    QString rpt;
+    rpt += QStringLiteral("叠后反演结果\n");
+    rpt += QStringLiteral("  算法：%1\n").arg( res.alg );
+    rpt += QStringLiteral("  参数：subwave=%1 点，子波时移 %2 样点，"
+			  "noise_factor=%3，niter=%4\n")
+		.arg( wavelet.size() ).arg( wavelet_shift )
+		.arg( noise_factor, 0, 'f', 3 )
+		.arg( niter );
+    rpt += QStringLiteral("  网格：inline %1..%2 step %3 (%4)，"
+			  "xline %5..%6 step %7 (%8)，z %9 样点 dt=%10 ms，"
+			  "共 %11 道\n")
+		.arg( grid.inl0 ).arg( grid.inl1 ).arg( grid.inlstep ).arg( ninl )
+		.arg( grid.crl0 ).arg( grid.crl1 ).arg( grid.crlstep ).arg( ncrl )
+		.arg( nz ).arg( grid.dt*1000.f, 0, 'f', 2 )
+		.arg( grid.ntr() );
+    rpt += QStringLiteral("  处理道数：%1（缺失道用低频补 %2）\n")
+		.arg( nprocessed ).arg( nmissing );
+    rpt += QStringLiteral("  P 波阻抗 AI：min %1e6，max %2e6，mean %3e6\n")
+		.arg( aiMin/1e6, 0, 'f', 3 )
+		.arg( aiMax/1e6, 0, 'f', 3 )
+		.arg( res.ai_mean/1e6, 0, 'f', 3 );
+    rpt += QStringLiteral("  Vp/Vs 比值：min %1，max %2\n")
+		.arg( rMin, 0, 'f', 3 ).arg( rMax, 0, 'f', 3 );
+    rpt += qcStr + QStringLiteral("\n");
+    rpt += QStringLiteral("  耗时：%1 s\n").arg( res.elapsed_s, 0, 'f', 2 );
+    report = rpt;
+    return true;
+}
+
+
+bool GeoDevInv::writeVolume( const QString& name, const Grid3D& grid,
+			     const std::vector<float>& data, const char* type,
+			     QString& key, QString& err )
+{
+    key.clear();
+    if ( grid.ninl()<1 || grid.ncrl()<1 || grid.nz<1 )
+    {
+	err = QStringLiteral("写体：网格无效");
+	return false;
+    }
+    if ( data.size()!=grid.total() )
+    {
+	err = QStringLiteral("写体：数据长度与网格不一致");
+	return false;
+    }
+    if ( name.trimmed().isEmpty() )
+    {
+	err = QStringLiteral("写体：数据集名称为空");
+	return false;
+    }
+    BufferString bsn( name.toUtf8().constData() );
+
+    IOObjContext ctxt( mIOObjContext(SeisTrc) );
+    ctxt.forread_ = false;
+    ctxt.deftransl_ = CBVSSeisTrcTranslator::translKey();
+    CtxtIOObj ctio( ctxt );
+    ctio.setName( bsn.buf() );
+    IOM().getNewEntry( ctio );
+    if ( !ctio.ioobj_ )
+    {
+	err = QStringLiteral("无法在当前工区数据库中新建 CBVS 数据集条目");
+	return false;
+    }
+    IOObj* ioobj = ctio.ioobj_;
+    ctio.ioobj_ = nullptr;
+
+    ZDomain::setTime( ioobj->pars() );
+    ioobj->pars().set( "GeoDevKit.Source", "GeoDevKit seismic inversion" );
+    ioobj->pars().set( "GeoDevKit.Type", type ? type : "AI" );
+    ioobj->updateCreationPars();
+    if ( !IOM().commitChanges(*ioobj) )
+    {
+	err = QStringLiteral("无法把新数据集条目提交到工区数据库");
+	delete ioobj;
+	return false;
+    }
+    const MultiID mid = ioobj->key();
+    PtrMan<IOObj> keep( ioobj );
+
+    const Seis::GeomType gt = Seis::Vol;
+    SeisTrcWriter wrr( *ioobj, &gt );
+    SeisTrc trc( grid.nz );
+    trc.info().sampling_ = SamplingData<float>( grid.t0, grid.dt );
+    const int ninl = grid.ninl();
+    const int ncrl = grid.ncrl();
+    int seq = 0;
+    for ( int il=0; il<ninl; il++ )
+    {
+	const int inl = grid.inl0 + il*grid.inlstep;
+	for ( int ic=0; ic<ncrl; ic++ )
+	{
+	    const int crl = grid.crl0 + ic*grid.crlstep;
+	    trc.zero();
+	    const float* src = &data[ (size_t)( il*ncrl + ic )*(size_t)grid.nz ];
+	    for ( int k=0; k<grid.nz; k++ )
+		trc.set( k, src[k], 0 );
+	    trc.info().setPos( BinID(inl,crl) ).calcCoord();
+	    trc.info().refnr_ = (float)(ic+1);
+	    trc.info().seqnr_ = ++seq;
+	    if ( !wrr.put(trc) )
+	    {
+		err = QStringLiteral("SeisTrcWriter::put 失败（inline=%1, xline=%2）")
+			.arg( inl ).arg( crl );
+		wrr.close();
+		return false;
+	    }
+	}
+    }
+    if ( !wrr.close() )
+    {
+	err = QStringLiteral("SeisTrcWriter::close 失败");
+	return false;
+    }
+    wrr.finish();
+    IOM().commitChanges( *ioobj );
+    key = QString::fromUtf8( mid.toString().buf() );
+
+    // 读回校验：确认 OpendTect 自己的读取器可以打开并读到数据
+    {
+	SeisTrcReader rdr( mid, Seis::Vol );
+	rdr.forceFloatData();
+	if ( !rdr.prepareWork() )
+	{
+	    err = QStringLiteral("写体后读回校验失败：读取器无法打开");
+	    return false;
+	}
+	SeisTrc chk;
+	int cnt = 0;
+	while ( rdr.get(chk) )
+	{
+	    cnt++;
+	    if ( cnt==1 && chk.size()!=grid.nz )
+	    {
+		err = QStringLiteral("写体后读回校验失败：样点数 %1 != %2")
+			.arg( chk.size() ).arg( grid.nz );
+		return false;
+	    }
+	}
+	if ( cnt<ninl*ncrl )
+	{
+	    err = QStringLiteral("写体后读回校验失败：读到 %1 道 < %2")
+			.arg( cnt ).arg( ninl*ncrl );
+	    return false;
+	}
+    }
+    return true;
+}
+
+
+bool GeoDevInv::writeF32( const QString& fn, const std::vector<float>& data,
+			  QString& err )
+{
+    QFile f( fn );
+    if ( !f.open(QIODevice::WriteOnly) )
+    {
+	err = QStringLiteral("无法写入文件：%1").arg( fn );
+	return false;
+    }
+    if ( !data.empty() )
+    {
+	const qint64 nbytes = (qint64)data.size()*sizeof(float);
+	if ( f.write( (const char*)data.data(), nbytes )!=nbytes )
+	{
+	    err = QStringLiteral("写入文件不完整：%1").arg( fn );
+	    return false;
+	}
+    }
+    f.close();
+    return true;
+}

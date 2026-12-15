@@ -47,6 +47,7 @@ ________________________________________________________________________
 #include "uigeodevkitlelmodel.h"
 #include "uigeodevkitlelmodel3d.h"
 #include "uigeodevkitfwi.h"
+#include "uigeodevkitinv.h"
 
 #include "callback.h"
 #include "commondefs.h"
@@ -119,6 +120,7 @@ private:
     void		showVelModelDlg(CallBacker*);
     void		showVelModel3DDlg(CallBacker*);
     void		showFWIDlg(CallBacker*);
+    void		showInvDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
     // 主窗口内标签页视窗（原生 3D 视窗 + Qt 原生标签栏）
@@ -157,6 +159,9 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("Full Waveform Inversion (FWI)..."),
 		mCB(this,uiGeoDevKitMgr,showFWIDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("叠后地震反演（井震标定/低频模型/P阻抗/VpVs）..."),
+		mCB(this,uiGeoDevKitMgr,showInvDlg) ) );
     mnu->insertSeparator();
     mnu->insertAction( new uiAction(
 		tr("Survey and Environment Check..."),
@@ -402,6 +407,15 @@ void uiGeoDevKitMgr::showFWIDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showInvDlg( CallBacker* )
+{
+    // 叠后地震反演（按《OpendTect 软件反演部分》流程）：
+    // 井震标定与子波提取 -> 井控低频模型 -> 稀疏脉冲反演 ->
+    // 写入工区 CBVS 时间域体 / 导出。
+    uiGeoDevKitInvDlg::showDlg();
+}
+
+
 void uiGeoDevKitMgr::showAbout( CallBacker* )
 {
     uiMSG().message( tr(
@@ -477,6 +491,11 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( qgetenv("OD_GEODEVKIT_FWI")=="1" )
 	QTimer::singleShot( 3000, [](){
 	    uiGeoDevKitFWIDlg::showDlg(); } );
+
+    // 叠后地震反演向导：OD_GEODEVKIT_INV=1 时启动后自动弹出。
+    if ( qgetenv("OD_GEODEVKIT_INV")=="1" )
+	QTimer::singleShot( 2800, [](){
+	    uiGeoDevKitInvDlg::showDlg(); } );
 
     return nullptr; // nullptr 表示加载成功
 }

@@ -1,0 +1,120 @@
+#ifndef uigeodevkitinv_h
+#define uigeodevkitinv_h
+/*+
+________________________________________________________________________
+
+ 叠后地震反演向导（按《OpendTect 软件反演部分》流程）
+
+ 四个分区（与文档流程一一对应）：
+   ① 井震标定与子波提取：选井 + 选三维时间域地震体，设置子波长度、
+      时移搜索范围、正则化阻尼，提取复合子波并输出时深关系 / 合成
+      记录 / 相关系数 / 主频；
+   ② 井控低频模型：井剖面 ln(AI)、Vp/Vs 平滑 + 反距离加权插值；
+   ③ 反演计算：稀疏脉冲 FISTA（或频域 Wiener），输出 P 波阻抗与
+      Vp/Vs 比值体，并给出井点相关系数与相对 RMSE；
+   ④ 成果输出：写入当前工区 CBVS 时间域体（AI / VpVs 两个数据集）、
+      导出 f32 / 剖面 PNG / 标定图 / 文本报告。
+
+ 自动验收：OD_GEODEVKIT_INV=1 启动自动弹窗；
+  OD_GEODEVKIT_INV_AUTO=<目录> 自动跑完整流程并写 inv_result.txt。
+________________________________________________________________________
+-*/
+
+#include "uigeodevkitmod.h"
+#include "geodevkitinv.h"
+
+#include <QDialog>
+#include <QImage>
+#include <QString>
+#include <QStringList>
+
+#include <utility>
+#include <vector>
+
+class QComboBox;
+class QDoubleSpinBox;
+class QGraphicsPixmapItem;
+class QGraphicsScene;
+class QGraphicsView;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QSpinBox;
+
+
+class uiGeoDevKitInvDlg : public QDialog
+{
+public:
+			uiGeoDevKitInvDlg( QWidget* parent=nullptr );
+			~uiGeoDevKitInvDlg();
+
+    static void		showDlg();
+
+private:
+    void		buildUI();
+    void		refreshLists();
+    void		onSeismicChanged();
+    void		logMsg( const QString& );
+    void		runTie();
+    void		runLowFreq();
+    void		runInversion();
+    void		writeToSurvey();
+    void		exportResults( bool interactive );
+    void		updatePreview();
+    void		runAuto( const QString& dir );
+
+    QString		currentSeisKey() const;
+    QString		currentWellName() const;
+    bool		gridFromFields( GeoDevInv::Grid3D& grid, QString& err ) const;
+
+    QImage		renderSection( const GeoDevInv::Grid3D& grid,
+				       const std::vector<float>& data ) const;
+    QImage		renderTie() const;
+
+    // left panel widgets
+    QComboBox*		wellcombo_	= nullptr;
+    QComboBox*		seicombo_	= nullptr;
+    QSpinBox*		wlenfld_	= nullptr;
+    QSpinBox*		maxlagfld_	= nullptr;
+    QDoubleSpinBox*	dampfld_	= nullptr;
+    QDoubleSpinBox*	smoothfld_	= nullptr;
+    QDoubleSpinBox*	idwfld_		= nullptr;
+    QDoubleSpinBox*	noisefld_	= nullptr;
+    QSpinBox*		niterfld_	= nullptr;
+    QLineEdit*		inlrngfld_	= nullptr;
+    QLineEdit*		crlrngfld_	= nullptr;
+    QLineEdit*		trngfld_	= nullptr;
+    QLineEdit*		prefixfld_	= nullptr;
+    QLabel*		tielbl_		= nullptr;
+    QLabel*		lflbl_		= nullptr;
+    QLabel*		invlbl_		= nullptr;
+    QLabel*		writelbl_	= nullptr;
+
+    // right panel widgets
+    QComboBox*		figcombo_	= nullptr;
+    QGraphicsView*	view_		= nullptr;
+    QGraphicsScene*	scene_		= nullptr;
+    QGraphicsPixmapItem*	pixitem_	= nullptr;
+    QPlainTextEdit*	logfld_		= nullptr;
+    QProgressBar*	prog_		= nullptr;
+    QPushButton*	runbtn_		= nullptr;
+
+    // state
+    std::vector<std::pair<QString,QString>>	seislist_;
+    GeoDevInv::WellProfile		tie_;
+    GeoDevInv::LowFreqModel		lf_;
+    GeoDevInv::InversionResult		res_;
+    GeoDevInv::Grid3D			grid_;
+    QString				lastTieReport_;
+    QString				lastLfReport_;
+    QString				lastInvReport_;
+    QString				lastWriteReport_;
+    QString				lastExportReport_;
+    QString				autoDir_;
+    bool				autoMode_	= false;
+    bool				busy_		= false;
+};
+
+#endif
