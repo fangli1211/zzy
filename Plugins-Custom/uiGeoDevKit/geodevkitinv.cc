@@ -3435,6 +3435,37 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 	propCnt.assign( total, 0 );
     }
 
+    //---- v3 非线性 MCMC：活动样点 / 相先验 / 退火调度 -----------------
+    bool mcOn = prm.mcmc.enable && !lpdf.empty();
+    std::vector<size_t> mcActive;
+    if ( mcOn )
+    {
+	mcActive.reserve( nValid );
+	for ( size_t i=0; i<total; i++ )
+	    if ( valid[i] && layerSim[i]>=0 )
+		mcActive.push_back( i );
+	if ( mcActive.empty() )
+	    mcOn = false;
+    }
+    const int mcIters = mcOn
+	? std::max( 1, std::min( 64, prm.mcmc.n_iters ) ) : 0;
+    const int mcNProp = mcOn
+	? ( prm.mcmc.proposals_per_iter>0
+	    ? std::max( 100, prm.mcmc.proposals_per_iter )
+	    : (int)std::min<size_t>( 200000,
+		  std::max<size_t>( 2000, mcActive.size()/20 ) ) )
+	: 0;
+    const double mcT0 = mcOn ? std::max( 0.01f, prm.mcmc.temp_begin ) : 0.0;
+    const double mcT1 = mcOn
+	? std::clamp( (double)prm.mcmc.temp_end, 0.001, mcT0 ) : 0.0;
+    const int mcWLen = (int)wavelet.size() + 2;
+    const double mcSig2 = 2.0*sigmaM*sigmaM;
+    const double mcD2 = 2.0*sigmaD*sigmaD;
+    std::vector<float> mcRes;
+    if ( mcOn ) mcRes.assign( total, 0.f );
+    long long mcProp = 0, mcAcc = 0, mcFlip = 0;
+    double mcE0 = 0.0, mcE1 = 0.0;
+
     for ( int r=0; r<nreal; r++ )
     {
 	GsRng rng( (unsigned long long)prm.seed*1000003ull +
@@ -3599,6 +3630,189 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		}
 	}
 
+	//---- v3 非线性 MCMC：相翻转 + 相内扰动 + 几何退火 ----------------
+	if ( mcOn )
+	{
+	    // 当前实现的地震残差（G·m），MCMC 中按列增量更新
+	    for ( int il=0; il<ninl; il++ )
+		for ( int ic=0; ic<ncrl; ic++ )
+		{
+		    if ( !traceOk[(size_t)( il*ncrl + ic )] )
+			continue;
+		    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		    for ( int i=0; i<nz; i++ )
+		    {
+			double acc = 0.0;
+			const double* Gi = &G[(size_t)i*nz];
+			for ( int j=0; j<nz; j++ )
+			    acc += Gi[j]*(double)field[base+j];
+			mcRes[base+i] = (float)( d[base+i] - (float)acc );
+		    }
+		}
+	    auto mcEnergy = [&]() -> double
+	    {
+		double e = 0.0;
+		for ( size_t idx : mcActive )
+		    e += (double)mcRes[idx]*(double)mcRes[idx]/mcD2;
+		return e/(double)mcActive.size();
+	    };
+	    mcE0 += mcEnergy();
+
+	    GsRng mcrng( prm.mcmc.seed
+		     ? (unsigned long long)prm.mcmc.seed*7919ull + (unsigned long long)r*104729ull + 31ull
+		     : (unsigned long long)prm.seed*1000003ull +
+		       (unsigned long long)r*7919ull + 9901ull );
+	    for ( int it=0; it<mcIters; it++ )
+	    {
+		const double frac = mcIters>1 ?
+				    (double)it/(double)(mcIters-1) : 1.0;
+		const double temp = mcT0*std::pow( mcT1/mcT0, frac );
+		for ( int ip=0; ip<mcNProp; ip++ )
+		{
+		    const size_t idx = mcActive[
+			(std::size_t)( mcrng.uniform()*(double)mcActive.size() ) ];
+		    const int k = (int)( idx % (size_t)nz );
+		    const size_t tr = idx/(size_t)nz;
+		    const int il = (int)( tr/(size_t)ncrl );
+		    const int ic = (int)( tr%(size_t)ncrl );
+		    const size_t base = tr*(size_t)nz;
+		    const int li = (int)layerSim[idx];
+		    const GsLayerPdf& lp = lpdf[(size_t)li];
+		    const double mold = (double)field[idx];
+		    const double thr = std::log( std::max( 1.f, lp.cutoff ) ) -
+				       (double)baseLn[idx];
+		    const int phOld = mold<thr ? 0 : 1;
+		    double mnew = mold;
+		    bool flip = false;
+		    if ( mcrng.uniform()<0.35 )
+		    {
+			// 离散相翻转：从目标相的分位样本抽 m
+			const int phNew = 1-phOld;
+			const GsPhasePdf& pp = lp.phase[phNew];
+			double zval = mcrng.normal();
+			if ( pp.n>=16 )
+			{
+			    const double u = std::clamp( mcrng.uniform(),
+					  0.5/(double)pp.n,
+					  1.0-0.5/(double)pp.n );
+			    const double pos = u*(double)(pp.n-1);
+			    const int i0 = std::min( pp.n-2,
+					     (int)std::floor(pos) );
+			    const double fr = pos-(double)i0;
+			    const double qz = pp.sortedZ[(size_t)i0]*(1.0-fr) +
+					      pp.sortedZ[(size_t)std::min(
+						  pp.n-1,i0+1)]*fr;
+			    zval = pp.mean + pp.sd*qz;
+			}
+			mnew = sigmaM*( lp.mean + lp.sd*zval );
+			mnew = phNew==0 ? std::min( mnew, thr-0.01 )
+					: std::max( mnew, thr+0.01 );
+			mnew = clampD( mnew, -1.0, 1.0 );
+			flip = true;
+		    }
+		    else
+		    {
+			mnew = clampD( mold + (double)prm.mcmc.step_scale*
+				       sigmaM*mcrng.normal(), -1.0, 1.0 );
+		    }
+		    const double dm = mnew-mold;
+		    if ( std::fabs(dm)<1e-9 )
+			continue;
+		    const int s0 = std::max( 0, k-mcWLen );
+		    const int s1 = std::min( nz-1, k+mcWLen );
+		    int nAff = 0;
+		    double dE = 0.0;
+		    for ( int s=s0; s<=s1; s++ )
+		    {
+			const double g = G[(size_t)s*nz + (size_t)k];
+			if ( g==0.0 ) continue;
+			const double dsyn = g*dm;
+			const double rv = (double)mcRes[base+(size_t)s];
+			dE += ( -2.0*rv*dsyn + dsyn*dsyn )/mcD2;
+			nAff++;
+		    }
+		    if ( nAff<1 ) continue;
+		    dE /= (double)nAff;
+
+		    // 高斯先验 + 6 邻域马尔可夫平滑（同一变差函数尺度）
+		    dE += (double)prm.mcmc.prior_weight*
+			  ( mnew*mnew - mold*mold )/mcSig2;
+		    double nbSum = 0.0;
+		    int nNb = 0;
+		    auto addNb = [&]( size_t ni )
+		    {
+			if ( !valid[ni] ) return;
+			const double mv = (double)field[ni];
+			nbSum += (mnew-mv)*(mnew-mv) - (mold-mv)*(mold-mv);
+			nNb++;
+		    };
+		    if ( k>0 ) addNb( idx-1 );
+		    if ( k<nz-1 ) addNb( idx+1 );
+		    if ( il>0 ) addNb( idx-(size_t)ncrl*(size_t)nz );
+		    if ( il<ninl-1 ) addNb( idx+(size_t)ncrl*(size_t)nz );
+		    if ( ic>0 ) addNb( idx-(size_t)nz );
+		    if ( ic<ncrl-1 ) addNb( idx+(size_t)nz );
+		    if ( nNb>0 )
+			dE += (double)prm.mcmc.prior_weight*nbSum/
+			      ( (double)nNb*mcSig2 );
+
+		    // 相先验（井点相比例，避免相比例漂移）
+		    if ( lp.n>0 )
+		    {
+			const int phNew = mnew<thr ? 0 : 1;
+			const double pOld = std::max( 0.02,
+			    (double)lp.phase[phOld].n/(double)lp.n );
+			const double pNew = std::max( 0.02,
+			    (double)lp.phase[phNew].n/(double)lp.n );
+			dE += (double)prm.mcmc.facies_weight*
+			      ( -std::log(pNew) + std::log(pOld) );
+		    }
+		    mcProp++;
+		    if ( dE<=0.0 || mcrng.uniform()<
+				    std::exp( -dE/std::max(1e-6,temp) ) )
+		    {
+			field[idx] = (float)mnew;
+			for ( int s=s0; s<=s1; s++ )
+			{
+			    const double g = G[(size_t)s*nz + (size_t)k];
+			    if ( g!=0.0 )
+				mcRes[base+(size_t)s] -=
+				    (float)( g*dm );
+			}
+			mcAcc++;
+			if ( flip ) mcFlip++;
+		    }
+		}
+	    }
+	    // 末次地震条件化：MCMC 扰动中只有地震零空间部分保留下来
+	    for ( int il=0; il<ninl; il++ )
+		for ( int ic=0; ic<ncrl; ic++ )
+		{
+		    if ( !traceOk[(size_t)( il*ncrl + ic )] )
+			continue;
+		    const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
+		    for ( int i=0; i<nz; i++ )
+		    {
+			double acc = (double)cTrace[base+i];
+			const double* Bi = &B[(size_t)i*nz];
+			for ( int j=0; j<nz; j++ )
+			    acc += Bi[j]*(double)field[base+j];
+			workB[(size_t)i] = acc;
+		    }
+		    for ( int i=0; i<nz; i++ )
+			field[base+i] = (float)clampD( workB[(size_t)i], -1.0, 1.0 );
+		    for ( int i=0; i<nz; i++ )
+		    {
+			double acc = 0.0;
+			const double* Gi = &G[(size_t)i*nz];
+			for ( int j=0; j<nz; j++ )
+			    acc += Gi[j]*(double)field[base+j];
+			mcRes[base+i] = (float)( d[base+i] - (float)acc );
+		    }
+		}
+	    mcE1 += mcEnergy();
+	}
+
 	// 生成 AI 与逐道统计
 	aiReal[(size_t)r].assign( total, nanf );
 	double sumSeis2=0.0, sumSyn2=0.0, sumRes2=0.0;
@@ -3612,15 +3826,20 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		if ( !traceOk[(size_t)( il*ncrl + ic )] )
 		    continue;
 		const size_t base = (size_t)( il*ncrl + ic )*(size_t)nz;
-		// 合成地震与残差（G·m）
+		// 合成地震与残差（G·m；MCMC 打开时复用增量更新的残差）
 		for ( int i=0; i<nz; i++ )
 		{
-		    double acc = 0.0;
-		    const double* Gi = &G[(size_t)i*nz];
-		    for ( int j=0; j<nz; j++ )
-			acc += Gi[j]*(double)field[base+j];
-		    tmpSyn[(size_t)i] = (float)acc;
-		    tmpRes[(size_t)i] = d[base+i]-(float)acc;
+		    if ( !mcOn )
+		    {
+			double acc = 0.0;
+			const double* Gi = &G[(size_t)i*nz];
+			for ( int j=0; j<nz; j++ )
+			    acc += Gi[j]*(double)field[base+j];
+			tmpSyn[(size_t)i] = (float)acc;
+		    }
+		    else
+			tmpSyn[(size_t)i] = d[base+i]-mcRes[base+i];
+		    tmpRes[(size_t)i] = d[base+i]-tmpSyn[(size_t)i];
 		}
 		double td=0.0, ts=0.0;
 		int ntc=0;
@@ -3720,6 +3939,20 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 
     //---- 统计体：均值/标准差/P10/P50/P90/砂体概率 ---------------------
     res.n_realizations = nreal;
+    res.mcmc_on = mcOn;
+    if ( mcOn )
+    {
+	res.mcmc_iters = mcIters;
+	res.mcmc_proposals = mcProp;
+	res.mcmc_accepted = mcAcc;
+	res.mcmc_flips = mcFlip;
+	res.mcmc_accept_rate = mcProp>0 ?
+		(double)mcAcc/(double)mcProp : 0.0;
+	res.mcmc_energy0 = mcE0/(double)nreal;
+	res.mcmc_energy1 = mcE1/(double)nreal;
+	res.mcmc_temp0 = mcT0;
+	res.mcmc_temp1 = mcT1;
+    }
     res.mean_ai.assign( total, nanf );
     res.std_ai.assign( total, nanf );
     res.p10.assign( total, nanf );
@@ -4056,6 +4289,22 @@ bool GeoDevInv::runGeoStatInversion( const QString& seikey, const Grid3D& grid,
 		.arg( obs.namesUsed.isEmpty() ?
 		      QStringLiteral("无") : obs.namesUsed.join(QStringLiteral(",")) )
 		.arg( nObsUse ).arg( obsReg, 0, 'f', 2 );
+    if ( mcOn )
+	rpt += QStringLiteral("  非线性 MCMC：开；迭代 %1，每次建议 %2（总 %3），"
+			      "接受 %4（率 %5%），相翻转 %6；"
+			      "温度 %7→%8；平均能量（残差χ²/样点）%9→%10；"
+			      "步长 %11σ_m，先验权重 %12，相先验权重 %13\n")
+	    .arg( mcIters ).arg( mcNProp ).arg( mcProp )
+	    .arg( mcAcc ).arg( res.mcmc_accept_rate*100.0, 0, 'f', 2 )
+	    .arg( mcFlip )
+	    .arg( mcT0, 0, 'f', 3 ).arg( mcT1, 0, 'f', 3 )
+	    .arg( res.mcmc_energy0, 0, 'g', 6 )
+	    .arg( res.mcmc_energy1, 0, 'g', 6 )
+	    .arg( (double)prm.mcmc.step_scale, 0, 'f', 2 )
+	    .arg( (double)prm.mcmc.prior_weight, 0, 'f', 2 )
+	    .arg( (double)prm.mcmc.facies_weight, 0, 'f', 2 );
+    else
+	rpt += QStringLiteral("  非线性 MCMC：关（v2 线性高斯 + Gibbs 式交替）\n");
     rpt += QStringLiteral("  Ranking（按合成-地震逐道相关降序）：\n");
     const int nshow = std::min( nreal, 12 );
     for ( int q=0; q<nshow; q++ )

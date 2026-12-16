@@ -187,8 +187,13 @@ bool	loadWaveletFile( const QString& fn, float grid_dt,
       辅助空间随机场，输出属性均值/标准差体；
     - 统计体：平均 AI、AI 标准差、P10/P50/P90、砂体概率、最佳实现；
     - Ranking：按合成-地震逐道相关对实现排序并给出选取结果。
-  说明：这是确定性 BLI 的随机化推广，不是完整非线性 MCMC/相控模拟；
-  输出统计用于不确定性表达与薄层概率识别。 */
+    - v3 非线性 MCMC（可选 enable）：在每个实现上做 Metropolis-Hastings
+      抽样，离散相（砂/泥）翻转 + 相内连续扰动，能量 = 地震残差 χ² +
+      高斯先验 + 相先验 + 马尔可夫邻域平滑；几何退火降温；接受率、
+      能量下降与相翻转次数写入报告；
+  说明：v3 已具备“相-弹性联合随机更新 + 接受准则”的非线性 MCMC 要素，
+  但仍非 Jason StatMod 的成熟实现（无多层相序、岩石物理云变换约束、
+  网格退火调度与多种 PDF 编辑）；输出统计用于不确定性表达与薄层概率识别。 */
 struct GeoStatVariogram
 {
     float	range_v_ms = 20.f;	// 垂向相关距离（变程，ms）
@@ -207,9 +212,23 @@ struct GeoStatLayer
     float	sand_ai_cutoff = 0.f;	// 该层砂体 AI 阈值；<=0 用全局/自动
 };
 
+struct GeoStatMcmcParams
+{
+    bool	enable = false;		// 开启非线性 MCMC（默认关，保持 v2 行为）
+    int		n_iters = 12;		// 退火迭代数（1..64）
+    int		proposals_per_iter = 0;	// 每次迭代建议数；0=自动（有效样点/20，上限 20 万）
+    float	temp_begin = 0.08f;	// 起始温度（归一化 Δχ²/样点）
+    float	temp_end = 0.002f;	// 末温
+    float	step_scale = 0.25f;	// 相内连续扰动步长（×σ_m）
+    float	prior_weight = 0.02f;	// 高斯先验 + 邻域平滑权重
+    float	facies_weight = 0.10f;	// 相先验权重
+    unsigned	seed = 0u;		// 0=从主 seed 派生
+};
+
 struct GeoStatParams
 {
     GeoStatVariogram vario;
+    GeoStatMcmcParams mcmc;		// v3 非线性 MCMC 参数
     float	ai_std = 150000.f;	// 先验 AI 标准差（与趋势同量纲）
     float	noise_pct = 20.f;	// 地震噪声水平（% 地震标准差）
     float	cutoff_hz = 8.f;		// 趋势低通截止（filter_trends 时）
@@ -250,6 +269,12 @@ struct GeoStatResult
     int		pad_n = 0;		// 镶边层有效样点数（输出窗外）
     int		sand_n = 0, mud_n = 0;	// 相控 PDF 井点样本数（砂/泥）
     int		pdf_iters = 1;
+    // v3 非线性 MCMC 诊断
+    bool	mcmc_on = false;
+    int		mcmc_iters = 0;
+    qint64	mcmc_proposals = 0, mcmc_accepted = 0, mcmc_flips = 0;
+    double	mcmc_accept_rate = 0.0, mcmc_energy0 = 0.0, mcmc_energy1 = 0.0;
+    double	mcmc_temp0 = 0.0, mcmc_temp1 = 0.0;
     int		wells_used = 0, well_obs = 0;
     double	well_corr = 0.0, well_rmse = 0.0;
     int		well_n = 0;

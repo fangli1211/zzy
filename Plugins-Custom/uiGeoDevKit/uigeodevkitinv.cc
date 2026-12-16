@@ -540,6 +540,42 @@ void uiGeoDevKitInvDlg::buildUI()
     gs_prop_->addItem( QStringLiteral("Vp/Vs"), QStringLiteral("VpVs") );
     gs_prop_->setToolTip( QStringLiteral(
 	"云变换协模拟属性：井点 AI→属性 分箱条件分布 + 辅助随机场") );
+    gs_mcmcchk_ = new QCheckBox( QStringLiteral(
+	"非线性 MCMC（相翻转 + Metropolis 接受 + 退火；关=v2 线性高斯）") );
+    gs_mciters_ = new QSpinBox;
+    gs_mciters_->setRange( 1, 64 );
+    gs_mciters_->setValue( 12 );
+    gs_mciters_->setToolTip( QStringLiteral("几何退火迭代数") );
+    gs_mcprop_ = new QSpinBox;
+    gs_mcprop_->setRange( 0, 1000000 );
+    gs_mcprop_->setValue( 0 );
+    gs_mcprop_->setToolTip( QStringLiteral("每次迭代建议数；0=自动（有效样点/20，上限 20 万）") );
+    gs_mct0_ = new QDoubleSpinBox;
+    gs_mct0_->setRange( 0.01, 100.0 );
+    gs_mct0_->setDecimals( 3 );
+    gs_mct0_->setSingleStep( 0.5 );
+    gs_mct0_->setValue( 0.08 );
+    gs_mct1_ = new QDoubleSpinBox;
+    gs_mct1_->setRange( 0.001, 10.0 );
+    gs_mct1_->setDecimals( 3 );
+    gs_mct1_->setSingleStep( 0.01 );
+    gs_mct1_->setValue( 0.002 );
+    gs_mcstep_ = new QDoubleSpinBox;
+    gs_mcstep_->setRange( 0.01, 5.0 );
+    gs_mcstep_->setDecimals( 2 );
+    gs_mcstep_->setSingleStep( 0.1 );
+    gs_mcstep_->setValue( 0.25 );
+    gs_mcstep_->setSuffix( QStringLiteral(" σm") );
+    gs_mcprior_ = new QDoubleSpinBox;
+    gs_mcprior_->setRange( 0.0, 10.0 );
+    gs_mcprior_->setDecimals( 2 );
+    gs_mcprior_->setSingleStep( 0.05 );
+    gs_mcprior_->setValue( 0.02 );
+    gs_mcfacies_ = new QDoubleSpinBox;
+    gs_mcfacies_->setRange( 0.0, 10.0 );
+    gs_mcfacies_->setDecimals( 2 );
+    gs_mcfacies_->setSingleStep( 0.05 );
+    gs_mcfacies_->setValue( 0.10 );
     fg->addRow( QStringLiteral("垂向变程:"), gs_vrange_ );
     fg->addRow( QStringLiteral("Inline 变程:"), gs_ilrange_ );
     fg->addRow( QStringLiteral("Xline 变程:"), gs_crlrange_ );
@@ -560,6 +596,14 @@ void uiGeoDevKitInvDlg::buildUI()
     fg->addRow( QStringLiteral("PDF 交替次数:"), gs_pdfiters_ );
     fg->addRow( gs_condchk_ );
     fg->addRow( QStringLiteral("协模拟属性:"), gs_prop_ );
+    fg->addRow( gs_mcmcchk_ );
+    fg->addRow( QStringLiteral("MCMC 迭代数:"), gs_mciters_ );
+    fg->addRow( QStringLiteral("每次建议数:"), gs_mcprop_ );
+    fg->addRow( QStringLiteral("MCMC 初温:"), gs_mct0_ );
+    fg->addRow( QStringLiteral("MCMC 末温:"), gs_mct1_ );
+    fg->addRow( QStringLiteral("建议步长:"), gs_mcstep_ );
+    fg->addRow( QStringLiteral("先验/邻域权重:"), gs_mcprior_ );
+    fg->addRow( QStringLiteral("相先验权重:"), gs_mcfacies_ );
     ll->addWidget( gg );
 
     // ④ output
@@ -716,6 +760,14 @@ void uiGeoDevKitInvDlg::updateAlgVisibility()
     if ( gs_padbase_ ) gsw << gs_padbase_;
     if ( gs_outpadchk_ ) gsw << gs_outpadchk_;
     if ( gs_prop_ ) gsw << gs_prop_;
+    if ( gs_mcmcchk_ ) gsw << gs_mcmcchk_;
+    if ( gs_mciters_ ) gsw << gs_mciters_;
+    if ( gs_mcprop_ ) gsw << gs_mcprop_;
+    if ( gs_mct0_ ) gsw << gs_mct0_;
+    if ( gs_mct1_ ) gsw << gs_mct1_;
+    if ( gs_mcstep_ ) gsw << gs_mcstep_;
+    if ( gs_mcprior_ ) gsw << gs_mcprior_;
+    if ( gs_mcfacies_ ) gsw << gs_mcfacies_;
     for ( QWidget* w : gsw )
 	w->setEnabled( gs );
 }
@@ -1290,6 +1342,14 @@ void uiGeoDevKitInvDlg::runInversion()
 	    prm.pdf_iters = gs_pdfiters_ ? gs_pdfiters_->value() : 1;
 	    prm.prop_name = gs_prop_ ? gs_prop_->currentData().toString()
 				     : QString();
+	    prm.mcmc.enable = gs_mcmcchk_ && gs_mcmcchk_->isChecked();
+	    prm.mcmc.n_iters = gs_mciters_ ? gs_mciters_->value() : 12;
+	    prm.mcmc.proposals_per_iter = gs_mcprop_ ? gs_mcprop_->value() : 0;
+	    prm.mcmc.temp_begin = gs_mct0_ ? (float)gs_mct0_->value() : 2.f;
+	    prm.mcmc.temp_end = gs_mct1_ ? (float)gs_mct1_->value() : 0.05f;
+	    prm.mcmc.step_scale = gs_mcstep_ ? (float)gs_mcstep_->value() : 0.5f;
+	    prm.mcmc.prior_weight = gs_mcprior_ ? (float)gs_mcprior_->value() : 0.1f;
+	    prm.mcmc.facies_weight = gs_mcfacies_ ? (float)gs_mcfacies_->value() : 0.3f;
 	    {
 		QStringList allw;
 		GeoDevInv::listWellNames( allw );
@@ -1334,6 +1394,11 @@ void uiGeoDevKitInvDlg::runInversion()
 		.arg( geo_.resid_pct, 0, 'f', 1 )
 		.arg( geo_.sand_prob_mean*100.0, 0, 'f', 1 )
 		.arg( geo_.elapsed_s, 0, 'f', 1 ) );
+	    if ( geo_.mcmc_on )
+		invlbl_->setText( invlbl_->text() + QStringLiteral(
+		    " · MCMC 接受率 %1% · 相翻转 %2" )
+		    .arg( geo_.mcmc_accept_rate*100.0, 0, 'f', 1 )
+		    .arg( geo_.mcmc_flips ) );
 	    figcombo_->setCurrentIndex( 6 );
 	    updatePreview();
 	    return;
@@ -2284,6 +2349,23 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 		pidx = 4;
 	    gs_prop_->setCurrentIndex( pidx );
 	}
+	// v3 非线性 MCMC 环境变量
+	if ( qgetenv("OD_GEODEVKIT_INV_GS_MCMC")=="1" )
+	    gs_mcmcchk_->setChecked( true );
+	const QByteArray mcit = qgetenv( "OD_GEODEVKIT_INV_GS_MC_ITERS" );
+	if ( !mcit.isEmpty() ) gs_mciters_->setValue( mcit.toInt() );
+	const QByteArray mcpr = qgetenv( "OD_GEODEVKIT_INV_GS_MC_PROPS" );
+	if ( !mcpr.isEmpty() ) gs_mcprop_->setValue( mcpr.toInt() );
+	const QByteArray mct0 = qgetenv( "OD_GEODEVKIT_INV_GS_MC_T0" );
+	if ( !mct0.isEmpty() ) gs_mct0_->setValue( mct0.toDouble() );
+	const QByteArray mct1 = qgetenv( "OD_GEODEVKIT_INV_GS_MC_T1" );
+	if ( !mct1.isEmpty() ) gs_mct1_->setValue( mct1.toDouble() );
+	const QByteArray mcst = qgetenv( "OD_GEODEVKIT_INV_GS_MC_STEP" );
+	if ( !mcst.isEmpty() ) gs_mcstep_->setValue( mcst.toDouble() );
+	const QByteArray mcprw = qgetenv( "OD_GEODEVKIT_INV_GS_MC_PRIOR" );
+	if ( !mcprw.isEmpty() ) gs_mcprior_->setValue( mcprw.toDouble() );
+	const QByteArray mcfc = qgetenv( "OD_GEODEVKIT_INV_GS_MC_FACIES" );
+	if ( !mcfc.isEmpty() ) gs_mcfacies_->setValue( mcfc.toDouble() );
 	const QByteArray layersenv = qgetenv( "OD_GEODEVKIT_INV_GS_LAYERS" );
 	gs_layersOverride_.clear();
 	if ( !layersenv.isEmpty() )
@@ -2441,6 +2523,19 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	txt += "gs_wells_used=" + QByteArray::number( geo_.wells_used ) + "\n";
 	txt += "gs_well_obs=" + QByteArray::number( geo_.well_obs ) + "\n";
 	txt += "gs_elapsed_s=" + QByteArray::number( geo_.elapsed_s, 'g', 8 ) + "\n";
+	txt += "gs_mcmc_on=" + QByteArray::number( geo_.mcmc_on ? 1 : 0 ) + "\n";
+	if ( geo_.mcmc_on )
+	{
+	    txt += "gs_mcmc_iters=" + QByteArray::number( geo_.mcmc_iters ) + "\n";
+	    txt += "gs_mcmc_proposals=" + QByteArray::number( geo_.mcmc_proposals ) + "\n";
+	    txt += "gs_mcmc_accepted=" + QByteArray::number( geo_.mcmc_accepted ) + "\n";
+	    txt += "gs_mcmc_flips=" + QByteArray::number( geo_.mcmc_flips ) + "\n";
+	    txt += "gs_mcmc_accept_rate=" + QByteArray::number( geo_.mcmc_accept_rate, 'g', 8 ) + "\n";
+	    txt += "gs_mcmc_energy0=" + QByteArray::number( geo_.mcmc_energy0, 'g', 8 ) + "\n";
+	    txt += "gs_mcmc_energy1=" + QByteArray::number( geo_.mcmc_energy1, 'g', 8 ) + "\n";
+	    txt += "gs_mcmc_temp0=" + QByteArray::number( geo_.mcmc_temp0, 'g', 8 ) + "\n";
+	    txt += "gs_mcmc_temp1=" + QByteArray::number( geo_.mcmc_temp1, 'g', 8 ) + "\n";
+	}
 	if ( !geo_.ranking.empty() )
 	{
 	    txt += "gs_best_realization=" + QByteArray::number( geo_.ranking[0] ) + "\n";
