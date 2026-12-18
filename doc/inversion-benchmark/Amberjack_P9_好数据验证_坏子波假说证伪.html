@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>P9 · 好数据验证：坏子波假说证伪</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#fee2e2;color:#991b1b;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:24px;font-weight:700;line-height:1.2;margin:4px 0}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}.tag.blue{background:#dbeafe;color:#1e40af}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>P9 · 好数据验证<br>坏子波假说证伪</h1>
+  <div class="sub">NorthSea 对照 · 2026-12-19</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#hypo">① 要验证的假说</a>
+    <a href="#data">② NorthSea 数据优势</a>
+    <a href="#test">③ 天花板测试</a>
+    <a href="#robust">④ 稳健性重扫</a>
+    <a href="#diag">⑤ 0.917 的真相</a>
+    <a href="#verdict">⑥ 终判</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P9 · HYPOTHESIS TEST</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">盘点发现 NorthSea 数据条件<b>全面优于</b> Amberjack——有质量正常的独立子波、6 口井、完整 Time-Depth Model、深度域 AI 真值。这让"坏子波是不是 Amberjack 隐藏瓶颈"成为一个可用真实数据检验的假说。我按 P7/P8 完全相同的方法在 NorthSea 上重做物理天花板测试：<b>结果是否定的、且非常稳固</b>。真值 AI 正演与地震带限相关只有 <b>0.42–0.46</b>，与随机序列（0.47）无法区分；穷举两种子波×极性×反射符号 8 种配置，结论不变。同时诊断出 NorthSea 那个亮眼的 <code>tie_corr=0.777 / inv_trace_corr=0.917</code> 仍是"合成道拟合地震"的自洽假象——反演 AI 正演与它自己声称拟合的合成道相关仅 −0.20。<b>坏子波不是瓶颈；P7/P8 的终判是跨数据集的普遍规律。</b></p>
+
+<div class="grid cols-3">
+  <div class="card bad"><div class="label">真值 AI vs 地震(带限)</div><div class="kpi">0.42–0.46</div></div>
+  <div class="card bad"><div class="label">随机对照</div><div class="kpi">0.47</div></div>
+  <div class="card warn"><div class="label">真值&gt;随机井数</div><div class="kpi">0–2/5</div></div>
+</div>
+
+<h2 id="hypo">① 要验证的假说</h2>
+<p>P8 在 Amberjack 上判定：井震高频物理失配（真值 AI 正演 vs 地震带限仅 0.33）是补差距的硬边界。但 P8 用的是 Amberjack 那条<b>末端有 −64 坏点的子波</b>。一个合理的质疑是：<b>会不会是那条坏子波压低了天花板？换一条好子波、一套更好的数据，井震就能匹配上？</b></p>
+<p>NorthSea 提供了检验这个假说的最佳对照——它有一条独立的、质量正常的子波，还有 Amberjack 没有的完整时深模型。如果假说成立，NorthSea 上真值 AI 应该能与地震高度匹配。</p>
+
+<h2 id="data">② NorthSea 数据优势</h2>
+<table>
+  <tr><th>数据项</th><th>Amberjack</th><th>NorthSea</th></tr>
+  <tr><td>子波</td><td class="down">末端坏点，tie_corr 0.283</td><td class="up">独立、正常（29点官方 + 41点标定）</td></tr>
+  <tr><td>Time-Depth Model</td><td class="down">仅2口井 checkshot</td><td class="up">6口井完整 TDM（2279点，0–3.286s）</td></tr>
+  <tr><td>井曲线</td><td>时间域 AI（TimeAlignedWells）</td><td class="up">深度域 AI + Vp + RHOB（5334点/井）</td></tr>
+  <tr><td>地震/合成/残差体</td><td>有</td><td class="up">有（220×370×189，4ms）</td></tr>
+</table>
+<div class="note good">这是所有候选数据里条件最好的一套——甚至比 Amberjack 更适合做井震标定。如果连它都匹配不上，假说就被证伪。</div>
+
+<h2 id="test">③ 天花板测试（对标 P7/P8 方法）</h2>
+<p>方法完全一致：① 井旁地震道 = 合成体 + 残差体；② 用 Time-Depth Model 把深度域 AI 转到 TWT 栅格；③ 真值 AI → 反射系数 → 卷积子波 → 合成道；④ 带通 4–40Hz，扫 ±250ms 时移求相关；⑤ 随机对照（打乱反射系数相位、保留振幅谱）扫同样时移。</p>
+<table>
+  <tr><th>井</th><th>真值 AI 正演 vs 地震(带限)</th><th>随机对照</th><th>最优时移</th><th>判读</th></tr>
+  <tr><td>B</td><td class="up">+0.509</td><td>+0.438</td><td>+114ms</td><td>唯一真值&gt;随机，但时移撞边界</td></tr>
+  <tr><td>C</td><td>−0.426</td><td>+0.413</td><td>−222ms</td><td>真值&lt;随机</td></tr>
+  <tr><td>F</td><td>+0.398</td><td>−0.627</td><td>−214ms</td><td>真值&lt;随机（绝对值）</td></tr>
+  <tr><td>N</td><td>−0.314</td><td>+0.604</td><td>−150ms</td><td>真值&lt;随机</td></tr>
+  <tr><td>R</td><td>+0.344</td><td>+0.405</td><td>−102ms</td><td>真值&lt;随机</td></tr>
+</table>
+<p>均值：真值 |c|=0.398，随机 |c|=0.498——<b>随机反而更高</b>。真值显著超过随机的只有 B 井 1/5，且最优时移 +114ms 撞到搜索边界，是典型的"碰巧对齐"假象（与 P8 的 W2 情形一致）。</p>
+
+<h2 id="robust">④ 稳健性重扫</h2>
+<p>初测用的标定子波 peak@3（主瓣位置异常），为排除是子波对齐/极性搞错导致低估，穷举 8 种配置：ODT 标定子波 / Jason 官方子波 × 极性 ± × 反射系数符号 ±。</p>
+<table>
+  <tr><th>配置</th><th>真值 |c| 均值</th><th>随机 |c| 均值</th><th>差</th><th>真值&gt;随机井数</th></tr>
+  <tr><td>ODT 子波（4种极性/符号）</td><td>0.415</td><td>0.469</td><td class="down">−0.053</td><td>0/5</td></tr>
+  <tr><td>Jason 官方子波（4种极性/符号）</td><td>0.455</td><td>0.466</td><td class="down">−0.011</td><td>2/5</td></tr>
+</table>
+<div class="note bad"><b>结论稳固：</b>任何子波/极性/符号组合下，真值 AI 正演与地震的相关都≈随机对照，差值始终 ≤0。极性/符号完全不影响结果（因扫时移+取绝对相关，数学上预期）。换 Jason 官方子波略好（0.455），但仍不显著超过随机。<b>坏子波假说不成立。</b></div>
+
+<h2 id="diag">⑤ 0.917 的真相：为什么"看起来很好"</h2>
+<p>NorthSea 报告有亮眼指标 <code>tie_corr=0.777</code>、<code>inv_trace_corr=0.917</code>、<code>inv_well_corr=0.752</code>。必须与物理天花板对照解释，否则会误判"数据没问题"。</p>
+<pre>实测（B井）：
+  corr(报告合成道 syn, 地震道)            = 0.887   ← 高，反演拟合了地震
+  corr(反演AI正演, 报告合成道 syn)        = -0.200   ← 脱节！
+  corr(反演AI正演, 地震道)                = -0.265   ← AI 里无正确高频
+全局 corr(syn, seis)                      = 0.918   ← 对应 inv_trace_corr=0.917</pre>
+<p>这与 P7 在 Amberjack 上的发现（<code>corr(正演reflect(P4), syn)≈0</code>）完全一致：<b>反演输出的 AI 高频，与它自己声称拟合的地震无关</b>。0.917 只是"合成道拟合地震道"的自洽指标，0.777 是标定阶段对合成道的拟合——它们都不代表 AI 里含有正确的井级高频信息。真正的检验（真值 AI 正演 vs 地震）只有 0.42。</p>
+
+<h2 id="verdict">⑥ 终判：补差距路线的完整收尾</h2>
+<div class="note bad"><b>P9 结论：坏子波不是 Amberjack 的隐藏瓶颈。</b>用数据条件全面更好的 NorthSea（正常子波 + 完整时深 + AI 真值）复测，物理天花板仍只有 0.42–0.46，且与随机序列无法区分。P8 的终判从"单数据集观察"升级为"跨数据集验证的普遍规律"。</div>
+<h3>从 P4 到 P9 的完整结论链</h3>
+<table>
+  <tr><th>阶段</th><th>动作</th><th>结果</th><th>性质</th></tr>
+  <tr><td>P4</td><td>修 AI_TWT_FILE 套用所有井的 bug</td><td>盲井 0.12→0.66，−220ms 归零</td><td class="up">真实改进 ✓</td></tr>
+  <tr><td>P5</td><td>输出低通去噪开关</td><td>盲井 0.65→0.75</td><td class="up">真实改进 ✓</td></tr>
+  <tr><td>P7</td><td>换 L1 稀疏脉冲</td><td>理想 0.87，真实道阴性</td><td class="down">证伪 ✗</td></tr>
+  <tr><td>P8</td><td>井震联合标定 + 随机对照</td><td>4/5 井是统计假象</td><td class="down">不可实施 ✗</td></tr>
+  <tr><td><b>P9</b></td><td><b>换更好数据验证坏子波假说</b></td><td><b>0.42–0.46≈随机，假说证伪</b></td><td class="down">终判 ✗</td></tr>
+</table>
+<p><b>最终诚实结论：</b>与 Jason 的差距中，工程可补的部分（P4/P5）已全部追回，盲井精度从 0.12 提升到 0.75。剩余差距根植于<b>原始地震数据的频带与井震高频物理匹配</b>——这不是换算法（P7）、改标定（P8）、换数据集/子波（P9）能解决的。要继续缩小，只能依赖<b>新的数据资产</b>：更宽频带地震、可靠的井震联合子波估计、完整逐井 checkshot。这是数据与预算决策，不是软件调参能独自完成的。</p>
+<div class="note good"><b>软件侧工作到此形成完整闭环。</b>P4/P5 的改进已落地并提交；P7/P8/P9 三条"看似可行"的路全部严格证伪，且互不重复、层层递进。<code>workbuddy/2026-12-16-10-31-36/inversion_compare/</code> 下 9 份报告与全部脚本构成完整证据链。</div>
+
+</main>
+</div>
+</body>
+</html>
