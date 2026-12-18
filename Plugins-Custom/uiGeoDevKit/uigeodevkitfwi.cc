@@ -34,6 +34,7 @@ ________________________________________________________________________
 #include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollBar>
@@ -133,10 +134,28 @@ void uiGeoDevKitFWIDlg::showDlg()
 	    const QString dir = QString::fromLocal8Bit( stepsenv.constData() );
 	    QDir().mkpath( dir );
 	    QApplication::processEvents();
-	    thedlg->grab().save( dir + QStringLiteral("/steps_01_运行前.png") );
-	    thedlg->runInversion();
-	    QApplication::processEvents();
-	    thedlg->grab().save( dir + QStringLiteral("/steps_02_运行后.png") );
+
+	    // If a real-data NPZ is provided, capture the load step explicitly.
+	    const QByteArray rdenv = qgetenv("OD_GEODEVKIT_FWI_MODELNPZ");
+	    const bool hasreal = !rdenv.isEmpty() &&
+		 QFileInfo(QString::fromLocal8Bit(rdenv.constData())).isFile();
+	    if ( hasreal )
+	    {
+		thedlg->grab().save( dir + QStringLiteral("/steps_00_入口与参数.png") );
+		thedlg->loadRealData();
+		QApplication::processEvents();
+		thedlg->grab().save( dir + QStringLiteral("/steps_01_加载真实数据.png") );
+		thedlg->runInversion();
+		QApplication::processEvents();
+		thedlg->grab().save( dir + QStringLiteral("/steps_02_运行完成与摘要.png") );
+	    }
+	    else
+	    {
+		thedlg->grab().save( dir + QStringLiteral("/steps_01_运行前.png") );
+		thedlg->runInversion();
+		QApplication::processEvents();
+		thedlg->grab().save( dir + QStringLiteral("/steps_02_运行后.png") );
+	    }
 	    const int nfig = thedlg->figcombo_->count();
 	    for ( int i=0; i<nfig; i++ )
 	    {
@@ -146,9 +165,19 @@ void uiGeoDevKitFWIDlg::showDlg()
 		thedlg->grab().save( dir + QStringLiteral("/steps_1%1_成果图%2.png")
 				 .arg(i).arg(i+1) );
 	    }
+	    // Optional import step (silent, no modal dialog during capture).
+	    if ( qgetenv("OD_GEODEVKIT_FWI_AUTOIMPORT")=="1" )
+	    {
+		thedlg->silentimport_ = true;
+		thedlg->importToSurvey();
+		thedlg->silentimport_ = false;
+		QApplication::processEvents();
+		thedlg->grab().save( dir + QStringLiteral("/steps_20_导入工区.png") );
+	    }
 	    QFile done( dir + QStringLiteral("/steps_done.txt") );
 	    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
-		QTextStream(&done) << QStringLiteral("ok=1\nfigures=%1\n").arg(nfig);
+		QTextStream(&done) << QStringLiteral("ok=1\nfigures=%1\nreal=%2\n")
+				      .arg(nfig).arg(hasreal?1:0);
 	} );
 	return;
     }
@@ -274,6 +303,32 @@ void uiGeoDevKitFWIDlg::buildUI()
     pl->addRow( QStringLiteral("迭代次数:"), niterfld_ );
     pl->addRow( QStringLiteral("结果目录:"), ol );
     ll->addWidget( pgrp );
+
+    //---- optional real-data section --------------------------------------
+    QGroupBox* rdgrp = new QGroupBox( QStringLiteral("真实数据（可选）") );
+    QFormLayout* rdl = new QFormLayout( rdgrp );
+    realdatafld_ = new QLineEdit;
+    realdatafld_->setPlaceholderText( QStringLiteral(
+	"留空 = 合成演示；选真实数据 NPZ 后点「加载」") );
+    QPushButton* pickrd = new QPushButton( QStringLiteral("选择…") );
+    QPushButton* loadrd = new QPushButton( QStringLiteral("加载真实数据") );
+    QHBoxLayout* rdlh = new QHBoxLayout;
+    rdlh->addWidget( realdatafld_,1 ); rdlh->addWidget( pickrd );
+    realinfolbl_ = new QLabel( QStringLiteral(
+	"当前：合成演示（内置两层+低速异常模型）。" ) );
+    realinfolbl_->setWordWrap( true );
+    realinfolbl_->setStyleSheet( QStringLiteral(
+	"color:#334c6b;background:#f7f9fc;border:1px solid #d7e3f5;"
+	"border-radius:6px;padding:6px;font-size:12px;" ) );
+    rdl->addRow( QStringLiteral("数据文件:"), rdlh );
+    rdl->addRow( loadrd );
+    rdl->addRow( realinfolbl_ );
+    ll->addWidget( rdgrp );
+
+    QObject::connect( pickrd, &QPushButton::clicked,
+		      this, &uiGeoDevKitFWIDlg::pickRealData );
+    QObject::connect( loadrd, &QPushButton::clicked,
+		      this, &uiGeoDevKitFWIDlg::loadRealData );
 
     QGroupBox* pygrp = new QGroupBox( QStringLiteral("Python 计算环境") );
     QFormLayout* pyl = new QFormLayout( pygrp );
@@ -415,6 +470,18 @@ void uiGeoDevKitFWIDlg::restoreSettings()
     else
 	madworkdirfld_->setText( s.value(QStringLiteral("fwiMadWorkDir"),
 					  defaultMadWorkDir()).toString() );
+    const QByteArray rd = qgetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
+    const QString rdp = rd.isEmpty()
+	? s.value(QStringLiteral("fwiRealData"),QString()).toString()
+	: QString::fromLocal8Bit(rd.constData());
+    if ( !rdp.isEmpty() )
+    {
+	realdatafld_->setText( rdp );
+	qputenv( "OD_GEODEVKIT_FWI_MODELNPZ", rdp.toLocal8Bit() );
+	realinfolbl_->setText( QStringLiteral(
+	    "<b>已设置真实数据</b> · %1<br>点「加载真实数据」读取并校验模型信息。")
+	    .arg(QFileInfo(rdp).fileName().toHtmlEscaped()) );
+    }
 }
 
 
@@ -428,6 +495,7 @@ void uiGeoDevKitFWIDlg::saveSettings()
     s.setValue( QStringLiteral("fwiScriptDir"), scriptdirfld_->text() );
     s.setValue( QStringLiteral("fwiWrapper"), wrapperfld_->text() );
     s.setValue( QStringLiteral("fwiMadWorkDir"), madworkdirfld_->text() );
+    s.setValue( QStringLiteral("fwiRealData"), realdatafld_->text() );
 }
 
 
@@ -457,6 +525,56 @@ void uiGeoDevKitFWIDlg::pickOutputDir()
     const QString d = QFileDialog::getExistingDirectory( this,
 	QStringLiteral("选择结果输出目录"), outdirfld_->text() );
     if ( !d.isEmpty() ) outdirfld_->setText( d );
+}
+
+
+void uiGeoDevKitFWIDlg::pickRealData()
+{
+    const QString fn = QFileDialog::getOpenFileName( this,
+	QStringLiteral("选择真实数据 NPZ"), realdatafld_->text(),
+	QStringLiteral("FWI 真实数据 (*.npz);;所有文件 (*)") );
+    if ( !fn.isEmpty() ) realdatafld_->setText( fn );
+}
+
+
+void uiGeoDevKitFWIDlg::loadRealData()
+{
+    const QString fn = realdatafld_->text().trimmed();
+    if ( fn.isEmpty() || !QFileInfo(fn).isFile() )
+    {
+	if ( !autoMode_ )
+	    QMessageBox::warning( this, QStringLiteral("加载真实数据"),
+		QStringLiteral("请先选择有效的 .npz 数据文件。\n\n"
+		"可用 prepare_fwi_realdata.py 从工区速度函数+子波生成。") );
+	return;
+    }
+    // The bridge already forwards this env to fwi_demo.py --model-npz.
+    qputenv( "OD_GEODEVKIT_FWI_MODELNPZ", fn.toLocal8Bit() );
+
+    // Read model metadata with the same Python that runs the inversion.
+    QString info;
+    const QString py = pyexefld_->text();
+    if ( !py.isEmpty() && QFileInfo(py).isFile() )
+    {
+	QString code = QStringLiteral(
+	    "import numpy as np,sys;"
+	    "d=np.load(sys.argv[1]);"
+	    "v=d['v_true'];w=d['wlt'];"
+	    "print('Vp %.0f-%.0f m/s, grid %dx%d, wavelet %d samples' "
+	    "% (v.min(),v.max(),v.shape[1],v.shape[0],len(w)))" );
+	QProcess pp;
+	pp.setProcessChannelMode( QProcess::SeparateChannels );
+	pp.start( py, QStringList() << QStringLiteral("-c") << code << fn );
+	if ( pp.waitForStarted(10000) && pp.waitForFinished(15000) )
+	    info = QString::fromLocal8Bit(pp.readAllStandardOutput()).trimmed();
+    }
+    if ( info.isEmpty() )
+	info = QStringLiteral("已设置数据文件：%1").arg(QFileInfo(fn).fileName());
+    realinfolbl_->setText( QStringLiteral(
+	"<b>已加载真实数据</b> · %1<br>%2<br>"
+	"运行时将用真实速度场/子波；观测炮集由该模型正演生成。")
+	.arg(QFileInfo(fn).fileName()).arg(info.toHtmlEscaped()) );
+    log( QStringLiteral("已加载真实数据：%1；%2").arg(fn).arg(info) );
 }
 
 

@@ -47,6 +47,8 @@ private:
     void		saveSettings();
     void		backendChanged();
     void		pickOutputDir();
+    void		pickRealData();
+    void		loadRealData();
     void		envCheck();
     void		runInversion();
     void		loadResults();
@@ -60,6 +62,8 @@ private:
     QLineEdit*		scriptdirfld_	= nullptr;
     QLineEdit*		wrapperfld_	= nullptr;
     QLineEdit*		madworkdirfld_	= nullptr;
+    QLineEdit*		realdatafld_	= nullptr;
+    QLabel*		realinfolbl_	= nullptr;
     QLabel*		hintlbl_	= nullptr;
 
     QGraphicsView*		view_	= nullptr;
