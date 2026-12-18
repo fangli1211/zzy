@@ -428,6 +428,17 @@ void uiGeoDevKitVelModel3DDlg::showDlg()
 	} );
     }
 
+    // 操作手册 §5 三维分步操作 demo。
+    const QByteArray demoenv = qgetenv( "OD_GEODEVKIT_VELMODEL3D_DEMO" );
+    if ( !demoenv.isEmpty() )
+    {
+	QTimer::singleShot( 1200, thevel3ddlg, [demoenv](){
+	    if ( !thevel3ddlg ) return;
+	    thevel3ddlg->runDemoSteps(
+		QString::fromLocal8Bit( demoenv.constData() ) );
+	} );
+    }
+
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_VELMODEL3D_AUTO" );
     if ( !autoenv.isEmpty() )
 	QTimer::singleShot( 1200, thevel3ddlg, [autoenv](){
@@ -1431,4 +1442,146 @@ void uiGeoDevKitVelModel3DDlg::applyToForward()
     log( QStringLiteral("已应用到 Fomo 3D 正演（%1×%2×%3，Vp/Vs/密度，震源 %4 个）。")
 	 .arg(model_->nx_).arg(model_->ny_).arg(model_->nz_)
 	 .arg(model_->sourceCols().size()) );
+}
+
+
+void uiGeoDevKitVelModel3DDlg::runDemoSteps( const QString& dir )
+{
+    QDir().mkpath( dir );
+    int istep = 0;
+    auto shot = [&]( const QString& name )
+    {
+	++istep;
+	log( QStringLiteral("【步骤 %1】%2").arg(istep).arg(name) );
+	QApplication::processEvents();
+	QApplication::sendPostedEvents();
+	grab().save( dir + QStringLiteral("/steps_%1_%2.png")
+		     .arg(istep,2,10,QLatin1Char('0')).arg(name) );
+    };
+    auto refreshAll = [&](){
+	refreshLayers(); refreshFaults(); refreshSources(); refreshInfo();
+	canvas_->update();
+	QApplication::processEvents();
+    };
+
+    log( QStringLiteral("===== 三维画图建模操作 demo 开始 =====") );
+    shot( QStringLiteral("01_打开建模器示例") );
+
+    // 步骤2：选中中间层改 Vp
+    if ( model_->layers_.size()>3 )
+    {
+	layers_->setCurrentRow( 2 );
+	onLayerSelected();
+	velsp_->setValue( 2800.f );
+	onVelocityChanged();
+	refreshAll();
+    }
+    shot( QStringLiteral("02_选层改速度") );
+
+    // 步骤3：在 X-Z 切片把该层底界面画成起伏（y 中部 ±）
+    if ( model_->layers_.size()>3 )
+    {
+	QVector<float>& bot = model_->layers_[2].bottom_;
+	for ( int y=0; y<model_->ny_; ++y )
+	    for ( int x=0; x<model_->nx_; ++x )
+	    {
+		const int idx = y*model_->nx_ + x;
+		if ( idx<bot.size() )
+		    bot[idx] += ( (x/8)%2==0 ? 3.f : -2.f );
+	    }
+	refreshAll();
+    }
+    shot( QStringLiteral("03_切片画界面") );
+
+    // 步骤4：改三维断层断距/倾角/走向
+    if ( !model_->faults_.isEmpty() )
+    {
+	faults_->setCurrentRow( 0 );
+	onFaultSelected();
+	if ( faultthrowsp_ )  faultthrowsp_->setValue( 10.f );
+	if ( faultdipsp_ )    faultdipsp_->setValue( 18.f );
+	if ( faultstrikesp_ ) faultstrikesp_->setValue( 15.f );
+	onFaultChanged();
+	refreshAll();
+    }
+    shot( QStringLiteral("04_调三维断层") );
+
+    // 步骤5：布设沿 X 的等间距震源线
+    if ( nsrcsp_ && srcstartsp_ && srcendsp_ )
+    {
+	nsrcsp_->setValue( 5 );
+	srcstartsp_->setValue( 8 );
+	srcendsp_->setValue( 52 );
+	makeSourceLine();
+	refreshAll();
+    }
+    shot( QStringLiteral("05_布置震源线") );
+
+    // 步骤6：导出 f32 / PNG / 震源，并在有回调时应用回 Fomo
+    QString err;
+    const bool ok = model_->writeF32(
+	dir + QStringLiteral("/painter3d_vp.f32"),
+	dir + QStringLiteral("/painter3d_vs.f32"),
+	dir + QStringLiteral("/painter3d_rho.f32"), &err );
+    model_->writeFomoSources( dir + QStringLiteral("/painter3d_sources.jl"), &err );
+    canvas_->grab().save( dir + QStringLiteral("/painter3d_canvas.png") );
+    if ( applycb_ ) applyToForward();
+    refreshAll();
+    shot( QStringLiteral("06_导出并应用回正演") );
+
+    QFile rep( dir + QStringLiteral("/steps_report.txt") );
+    if ( rep.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	QTextStream ts( &rep );
+	ts << QStringLiteral("grid=%1x%2x%3\nlayers=%4\nfaults=%5\nsources=%6\n")
+	      .arg(model_->nx_).arg(model_->ny_).arg(model_->nz_)
+	      .arg(model_->layers_.size()).arg(model_->faults_.size())
+	      .arg(model_->sources_.size());
+	ts << QStringLiteral("has_apply_cb=%1\nwrite_ok=%2\nsteps=%3\n")
+	      .arg(applycb_?1:0).arg(ok?1:0).arg(istep);
+    }
+    log( QStringLiteral("===== 三维画图建模 demo 完成：%1 张 =====").arg(istep) );
+    QFile done( dir + QStringLiteral("/steps_done.txt") );
+    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+	QTextStream(&done) << QStringLiteral("ok=1\nsteps=%1\n").arg(istep);
+}
+
+
+void uiGeoDevKitVelModel3DDlg::applyDemoModel()
+{
+    if ( model_->layers_.size()>3 )
+    {
+	layers_->setCurrentRow( 2 );
+	onLayerSelected();
+	velsp_->setValue( 2800.f );
+	onVelocityChanged();
+	QVector<float>& bot = model_->layers_[2].bottom_;
+	for ( int y=0; y<model_->ny_; ++y )
+	    for ( int x=0; x<model_->nx_; ++x )
+	    {
+		const int idx = y*model_->nx_ + x;
+		if ( idx<bot.size() )
+		    bot[idx] += ( (x/8)%2==0 ? 3.f : -2.f );
+	    }
+    }
+    if ( !model_->faults_.isEmpty() )
+    {
+	faults_->setCurrentRow( 0 );
+	onFaultSelected();
+	if ( faultthrowsp_ )  faultthrowsp_->setValue( 10.f );
+	if ( faultdipsp_ )    faultdipsp_->setValue( 18.f );
+	if ( faultstrikesp_ ) faultstrikesp_->setValue( 15.f );
+	onFaultChanged();
+    }
+    if ( nsrcsp_ && srcstartsp_ && srcendsp_ )
+    {
+	nsrcsp_->setValue( 5 );
+	srcstartsp_->setValue( 8 );
+	srcendsp_->setValue( 52 );
+	makeSourceLine();
+    }
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo();
+    canvas_->update();
+    QApplication::processEvents();
+    if ( applycb_ ) applyToForward();
 }

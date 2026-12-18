@@ -38,6 +38,11 @@ public:
 
     static void		showDlg();
 
+    /*! 操作手册分步 demo：选层画阶梯界面→调断层→布震源→应用/导出，逐步抓图 */
+    void		runDemoSteps( const QString& dir );
+    /*! §4 正演 demo：程序化画一个分层模型并同步应用回 Fomo（不抓图） */
+    void		applyDemoModel();
+
     /*! 打开时使用的网格；画图后由 apply 回调回传 */
     void		setGrid( int nx, int nz, double dx, double dz );
     /*! 从外部 f32 网格初始化分层 */

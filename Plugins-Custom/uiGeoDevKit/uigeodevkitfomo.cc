@@ -1179,10 +1179,38 @@ void uiGeoDevKitFomoDlg::runDemoSteps( const QString& dir )
     }
     shot( QStringLiteral("05_环境自检") );
 
-    buildModel();
-    if ( elast ) buildVSModel();
-    QApplication::processEvents();
-    shot( QStringLiteral("06_生成速度模型") );
+    // 操作手册 §4：速度模型改用「画图建模」生成——打开建模器画分层/断层/震源，
+    // 应用回 Fomo，再抓图。OD_GEODEVKIT_FOMO_PAINTER_DEMO=1 启用。
+    const bool painterdemo = qgetenv("OD_GEODEVKIT_FOMO_PAINTER_DEMO")=="1";
+    if ( painterdemo )
+    {
+	shot( QStringLiteral("06a_打开画图建模器") );
+	if ( d3 ) openModelPainter3D();
+	else      openModelPainter();
+	QApplication::processEvents();
+	if ( d3 && painter3d_ )
+	{
+	    painter3d_->applyDemoModel();
+	    painter3d_->grab().save( dir + QStringLiteral("/steps_06b_建模器画好的模型.png") );
+	    painter3d_->close();
+	}
+	else if ( !d3 && painter_ )
+	{
+	    painter_->applyDemoModel();
+	    painter_->grab().save( dir + QStringLiteral("/steps_06b_建模器画好的模型.png") );
+	    painter_->close();
+	}
+	QApplication::processEvents();
+	log( QStringLiteral("【步骤 06c】画图模型已应用到 Fomo 正演") );
+	shot( QStringLiteral("06c_画图模型应用到正演") );
+    }
+    else
+    {
+	buildModel();
+	if ( elast ) buildVSModel();
+	QApplication::processEvents();
+	shot( QStringLiteral("06_生成速度模型") );
+    }
 
     // 运行正演（同步执行，完成后界面已有炮记录预览与统计日志）
     runForward();

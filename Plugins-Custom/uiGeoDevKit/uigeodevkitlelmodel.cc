@@ -478,6 +478,17 @@ void uiGeoDevKitVelModelDlg::showDlg()
 	} );
     }
 
+    // 操作手册 §5 分步操作 demo（选层/画界面/断层/震源/应用导出）。
+    const QByteArray demoenv = qgetenv( "OD_GEODEVKIT_VELMODEL_DEMO" );
+    if ( !demoenv.isEmpty() )
+    {
+	QTimer::singleShot( 1200, theveldlg, [demoenv](){
+	    if ( !theveldlg ) return;
+	    theveldlg->runDemoSteps(
+		QString::fromLocal8Bit( demoenv.constData() ) );
+	} );
+    }
+
     // 自动验收：OD_GEODEVKIT_VELMODEL_AUTO=<目录> 时延迟截图并导出模型。
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_VELMODEL_AUTO" );
     if ( !autoenv.isEmpty() )
@@ -1364,4 +1375,151 @@ void uiGeoDevKitVelModelDlg::applyToForward()
 	      model_->sourceCols(), model_->sourceRows() );
     log( QStringLiteral("已应用到 Fomo 正演（Vp/Vs/密度含斜断层，震源 %1 个）。")
 	 .arg(model_->sourceCols().size()) );
+}
+
+
+void uiGeoDevKitVelModelDlg::runDemoSteps( const QString& dir )
+{
+    // 操作手册「速度模型用画图建模来做」分步 demo：
+    // 真实地驱动本对话框的层/断层/震源数据与控件，逐步抓图。
+    QDir().mkpath( dir );
+    int istep = 0;
+    auto shot = [&]( const QString& name )
+    {
+	++istep;
+	log( QStringLiteral("【步骤 %1】%2").arg(istep).arg(name) );
+	QApplication::processEvents();
+	QApplication::sendPostedEvents();
+	grab().save( dir + QStringLiteral("/steps_%1_%2.png")
+		     .arg(istep,2,10,QLatin1Char('0')).arg(name) );
+    };
+    auto refreshAll = [&](){
+	refreshLayers(); refreshFaults(); refreshSources(); refreshInfo();
+	canvas_->update();
+	QApplication::processEvents();
+    };
+
+    log( QStringLiteral("===== 画图建模操作 demo 开始 =====") );
+
+    // 步骤1：打开建模器（载入默认 9 层 + 2 断层 + 3 震源示例）
+    shot( QStringLiteral("01_打开建模器示例") );
+
+    // 步骤2：选中一个中间层，改 Vp（演示逐层设速度）
+    if ( model_->layers_.size()>3 )
+    {
+	layers_->setCurrentRow( 2 );
+	onLayerSelected();
+	velsp_->setValue( 2800.f );
+	onVelocityChanged();
+	refreshAll();
+    }
+    shot( QStringLiteral("02_选层改速度") );
+
+    // 步骤3：把该层底界面画成阶梯（演示画布上逐列拖界面）
+    if ( model_->layers_.size()>3 )
+    {
+	QVector<float>& bot = model_->layers_[2].bottom_;
+	for ( int i=0; i<bot.size(); ++i )
+	{
+	    const float base = bot.isEmpty()? 0.f : bot.value( i );
+	    bot[i] = base + ( i%12<6 ? 4.f : -2.f );   // 阶梯状起伏
+	}
+	refreshAll();
+    }
+    shot( QStringLiteral("03_画布画阶梯界面") );
+
+    // 步骤4：改断层断距/倾角（演示调节斜断层）
+    if ( !model_->faults_.isEmpty() )
+    {
+	faults_->setCurrentRow( 0 );
+	onFaultSelected();
+	if ( faultthrowsp_ ) { faultthrowsp_->setValue( 18 ); }
+	if ( faultdipsp_ )   { faultdipsp_->setValue( 12.f ); }
+	onFaultChanged();
+	refreshAll();
+    }
+    shot( QStringLiteral("04_调断层断距倾角") );
+
+    // 步骤5：生成等间距震源排布（演示布设多炮）
+    if ( nsrcsp_ && srcstartsp_ && srcendsp_ )
+    {
+	nsrcsp_->setValue( 6 );
+	srcstartsp_->setValue( 8 );
+	srcendsp_->setValue( 112 );
+	makeSourceArray();
+	refreshAll();
+    }
+    shot( QStringLiteral("05_布置等间距震源") );
+
+    // 步骤6：导出模型 f32 / PNG / 震源，并在有回调时应用回 Fomo
+    QString err;
+    // 2D 的 writeF32 写 vp/rho；vs 用 shear() 单独落盘，便于手册说明
+    const bool ok = model_->writeF32(
+	dir + QStringLiteral("/painter_vp.f32"),
+	dir + QStringLiteral("/painter_rho.f32"), &err );
+    {
+	QFile vf( dir + QStringLiteral("/painter_vs.f32") );
+	if ( vf.open(QIODevice::WriteOnly) )
+	{
+	    const std::vector<float> vs = model_->shear();
+	    vf.write( (const char*)vs.data(), (qint64)(vs.size()*sizeof(float)) );
+	}
+    }
+    model_->writeFomoSources( dir + QStringLiteral("/painter_sources.jl"), &err );
+    canvas_->grab().save( dir + QStringLiteral("/painter_canvas.png") );
+    if ( applycb_ ) applyToForward();
+    refreshAll();
+    shot( QStringLiteral("06_导出并应用回正演") );
+
+    // 报告与完成标记
+    QFile rep( dir + QStringLiteral("/steps_report.txt") );
+    if ( rep.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	QTextStream ts( &rep );
+	ts << QStringLiteral("grid=%1x%2\nlayers=%3\nfaults=%4\nsources=%5\n")
+	      .arg(model_->nx_).arg(model_->nz_)
+	      .arg(model_->layers_.size()).arg(model_->faults_.size())
+	      .arg(model_->sources_.size());
+	ts << QStringLiteral("has_apply_cb=%1\nwrite_ok=%2\nsteps=%3\n")
+	      .arg(applycb_?1:0).arg(ok?1:0).arg(istep);
+    }
+    log( QStringLiteral("===== 画图建模 demo 完成：%1 张 =====").arg(istep) );
+    QFile done( dir + QStringLiteral("/steps_done.txt") );
+    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+	QTextStream(&done) << QStringLiteral("ok=1\nsteps=%1\n").arg(istep);
+}
+
+
+void uiGeoDevKitVelModelDlg::applyDemoModel()
+{
+    // 供 §4 Fomo demo 同步调用：在默认示例上画几笔，再应用回 Fomo。
+    if ( model_->layers_.size()>3 )
+    {
+	layers_->setCurrentRow( 2 );
+	onLayerSelected();
+	velsp_->setValue( 2800.f );
+	onVelocityChanged();
+	QVector<float>& bot = model_->layers_[2].bottom_;
+	for ( int i=0; i<bot.size(); ++i )
+	    bot[i] += ( i%12<6 ? 4.f : -2.f );
+    }
+    if ( !model_->faults_.isEmpty() )
+    {
+	faults_->setCurrentRow( 0 );
+	onFaultSelected();
+	if ( faultthrowsp_ ) faultthrowsp_->setValue( 18 );
+	if ( faultdipsp_ )   faultdipsp_->setValue( 12.f );
+	onFaultChanged();
+    }
+    if ( nsrcsp_ && srcstartsp_ && srcendsp_ )
+    {
+	nsrcsp_->setValue( 6 );
+	srcstartsp_->setValue( 8 );
+	srcendsp_->setValue( 112 );
+	makeSourceArray();
+    }
+    refreshLayers(); refreshFaults(); refreshSources(); refreshInfo();
+    canvas_->update();
+    QApplication::processEvents();
+    if ( applycb_ ) applyToForward();
 }

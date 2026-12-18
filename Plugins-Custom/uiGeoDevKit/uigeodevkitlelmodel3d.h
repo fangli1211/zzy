@@ -16,6 +16,7 @@ ________________________________________________________________________
 #include "uigeodevkitmod.h"
 
 #include <QDialog>
+#include <QString>
 #include <QVector>
 
 #include <functional>
@@ -41,6 +42,11 @@ public:
 			~uiGeoDevKitVelModel3DDlg();
 
     static void		showDlg();
+
+    /*! 操作手册分步 demo：选层画切片界面→调断层→布震源→应用/导出，逐步抓图 */
+    void		runDemoSteps( const QString& dir );
+    /*! §4 正演 demo：程序化画一个三维分层模型并同步应用回 Fomo（不抓图） */
+    void		applyDemoModel();
 
     /*! 打开时使用的三维网格 */
     void		setGrid( int nx, int ny, int nz, double dx, double dz );
