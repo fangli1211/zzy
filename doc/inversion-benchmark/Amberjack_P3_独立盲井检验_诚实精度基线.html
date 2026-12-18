@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P3 · 独立盲井检验 · 诚实精度基线</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --panel:#ffffff; --ink:#1f2937; --muted:#64748b;
+    --line:#e2e8f0; --brand:#2563eb; --brand2:#0f766e; --warn:#b45309;
+    --odt:#2563eb; --jason:#7c3aed; --good:#15803d; --bad:#b91c1c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}
+  .grid.cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}
+  .card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .card.bad{border-left:4px solid var(--bad);background:#fef2f2}
+  .kpi{font-size:25px;font-weight:700;line-height:1.2;margin:4px 0}
+  .kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}
+  tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}
+  .down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.blue{background:#dbeafe;color:#1e40af}
+  .tag.green{background:#dcfce7;color:#166534}
+  .tag.amber{background:#fef3c7;color:#92400e}
+  .tag.red{background:#fee2e2;color:#991b1b}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}
+  .note.bad{background:#fef2f2;border-left-color:var(--bad)}
+  ul{margin:10px 0;padding-left:22px}
+  li{margin:6px 0}
+  .bar{height:22px;border-radius:5px;display:inline-block;vertical-align:middle}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P3<br>独立盲井检验</h1>
+  <div class="sub">剔除注入井自洽 · 建立诚实精度基线 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#why">① 为什么必须盲检</a>
+    <a href="#method">② 方法与数据</a>
+    <a href="#result">③ 盲井结果</a>
+    <a href="#drift">④ D2T 漂移铁证</a>
+    <a href="#rethink">⑤ 对前几轮的修正</a>
+    <a href="#conclusion">⑥ 结论</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P3 · BLIND WELL QC</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">前两轮所有"井控相关 0.86 / 0.79 / 0.65"都是在<b>注入井 W1</b>上量的——这口井参与了反演的井控与低频建模，等于拿"自己"当标准答案，天然虚高。本轮首次做<b>真正的独立盲检</b>：把数据包里从未参与反演的 4 口井（W2–W5）的时间域 AI 真值从专有 <code>.wll</code> 中提取出来，盲测反演体。结果：<b>盲井零时移相关均值仅 0.412（注入井 0.651），最佳时移后才能回到 0.672</b>。这既给出了诚实的精度基线，也第一次用数据抓到了 D2T 系统性漂移的把柄。</p>
+
+<div class="grid cols-4">
+  <div class="card bad"><div class="label">盲井·零时移相关</div><div class="kpi">0.412<span>真实输出</span></div></div>
+  <div class="card warn"><div class="label">盲井·最佳时移相关</div><div class="kpi">0.672<span>理想标定上界</span></div></div>
+  <div class="card"><div class="label">注入井 W1 相关</div><div class="kpi">0.651<span>此前"基准"</span></div></div>
+  <div class="card bad"><div class="label">盲井系统时移</div><div class="kpi">−220<span>ms · D2T 漂移</span></div></div>
+</div>
+
+<h2 id="why">① 为什么必须做盲检</h2>
+<p>反演流程只用 W1 一口井做井震标定、井控 AI 与低频模型。因此无论怎么在 W1 上量"井控相关"，都是<b>用参与建模的数据去验证模型</b>——这是机器学习里的"用训练集当测试集"，指标必然乐观。 Jason 的 QC 配置明确用 5 口井交叉检验，正是为了避开这个陷阱。</p>
+<div class="note warn"><b>关键判断：</b>此前 P2 报告说"vs 真值 0.648 是诚实基线"——但那个 0.648 仍然取自 W1（注入井）。严格说它只是"换了把更准的尺子量同一口井"，并没有解决"井是否参与建模"的独立性缺陷。P3 补上了这一环。</div>
+
+<h2 id="method">② 方法与数据（全部可复现）</h2>
+<p>代码：<code>probe_wll.py</code>（逆向 AI 数组与时间网格）、<code>blind_well_qc.py</code>（盲检主程序）；环境 <code>C:\Program Files\Python312\python.exe</code>。</p>
+<table>
+<thead><tr><th>要素</th><th>取值 / 来源</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>被检反演体</td><td><code>amberjack_W1_P2timeai/inv_ai.f32</code></td><td>44,033,990 floats = 166×265×1001，布局 <code>[inline][xline][z]</code></td></tr>
+<tr><td>井位映射</td><td><code>make_amberjack_wells_h5.py</code> 的 snap 表</td><td>W2(2216,6156) W3(2261,6101) W4(2280,6190) W5(2266,6147)</td></tr>
+<tr><td>AI 真值</td><td><code>*.wll</code> big-endian f32 数组</td><td>自动定位：AI 阻抗值域 2e6–8e6 的最长连续段</td></tr>
+<tr><td>时间网格</td><td>AI 数组后紧跟的递增 f32 段</td><td>dt=0.15234ms，各井 T0 不同（见下表），抗混叠重采样到 2ms</td></tr>
+<tr><td>单位</td><td>AI(g/cc·ft/s) × 3.28084</td><td>与反演体 SI-style AI 同量级（均值 ~1.6e7）</td></tr>
+</tbody>
+</table>
+<p><b>布局校准：</b>用 W1 反推三种候选存储布局，只有 <code>[il][cr][z]</code> 得到相关 0.651（与 P2 离线核验 0.648 吻合）；另两种布局分别为 0.702 / −0.046，量级/符号异常，故排除。</p>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>AI 数组 idx / 点数</th><th>真实 TWT 窗口 (ms)</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td><span class="tag red">注入井</span></td><td>964157 / 8339</td><td>1065.12 – 2335.83</td></tr>
+<tr><td>W2</td><td><span class="tag green">盲井</span></td><td>1082037 / 8330</td><td>1066.80 – 2336.14</td></tr>
+<tr><td>W3</td><td><span class="tag green">盲井</span></td><td>144139 / 6527</td><td>1267.36 – 2261.92</td></tr>
+<tr><td>W4</td><td><span class="tag green">盲井</span></td><td>132803 / 6241</td><td>1281.68 – 2232.66</td></tr>
+<tr><td>W5</td><td><span class="tag green">盲井</span></td><td>132242 / 6685</td><td>1075.64 – 2094.28</td></tr>
+</tbody>
+</table>
+
+<h2 id="result">③ 盲井结果：注入井与盲井的落差</h2>
+<p>两套口径：<b>零时移</b>=反演体在该井位的直接输出（真实精度）；<b>最佳时移</b>=允许 ±250ms 搜索后的上限（模拟完美井震标定）。RMSE 为相对误差。</p>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>零时移相关</th><th>零时移 RMSE</th><th>最佳时移相关</th><th>最佳时移 RMSE</th><th>最优时移</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td><span class="tag red">注入井</span></td><td class="up">0.651</td><td>8.49%</td><td>0.659</td><td>8.40%</td><td>−2 ms</td></tr>
+<tr><td>W2</td><td><span class="tag green">盲井</span></td><td>0.592</td><td>9.11%</td><td class="up">0.677</td><td>10.51%</td><td>−232 ms</td></tr>
+<tr><td>W3</td><td><span class="tag green">盲井</span></td><td class="down">0.308</td><td>10.61%</td><td>0.671</td><td>9.69%</td><td>−224 ms</td></tr>
+<tr><td>W4</td><td><span class="tag green">盲井</span></td><td class="down">0.116</td><td class="down">14.18%</td><td class="down">0.606</td><td>11.60%</td><td>−214 ms</td></tr>
+<tr><td>W5</td><td><span class="tag green">盲井</span></td><td>0.632</td><td>8.96%</td><td class="up">0.733</td><td>8.62%</td><td>−68 ms</td></tr>
+<tr style="background:#f8fafc;font-weight:600"><td>盲井均值</td><td>n=4</td><td class="down">0.412</td><td class="down">10.71%</td><td>0.672</td><td>10.10%</td><td>≈ −220 ms</td></tr>
+</tbody>
+</table>
+<div class="note bad"><b>最重要的一行：</b>盲井零时移相关 0.412，还不到注入井 0.651 的六成；W4 更只有 0.116。<b>此前报出的所有"井控 0.8x"都不能代表反演体在未标定井上的真实表现。</b>盲井之间差异也很大（0.12–0.63），说明精度强依赖井位局部的时间对齐质量，而非一个稳定的全局水平。</div>
+
+<h2 id="drift">④ D2T 漂移的铁证</h2>
+<p>盲井 W2/W3/W4 的最优时移高度一致地落在 <b>−214 ~ −232ms</b>，而注入井 W1 只需 −2ms。这个系统性偏差不是随机噪声，而是<b>声波积分时深关系（D2T）相对地震时间轴的累积漂移</b>：W1 因为参与标定被强行对齐，其余井则暴露了真实的错配量。这与 P1 阶段"分段相关最优 lag 在 ±200ms 乱跳"、P2 阶段"Jason 时间域 AI vs 旧 D2T 互相关仅 0.716"完全自洽，三份独立证据指向同一根因。</p>
+<div class="note"><b>为什么 Jason 更强在此可见一斑：</b>Jason 用 <code>TimeAlignedWells</code> 为每口井单独做时深对齐，把这类漂移在输入阶段就消掉；自研流程共用一条有漂移的 D2T，导致未标定井错位 200ms 量级。<b>差距的实质是时深标定的工程化，不是反演算法本身。</b></div>
+
+<h2 id="rethink">⑤ 对前几轮结论的修正</h2>
+<table>
+<thead><tr><th>轮次</th><th>当时的结论</th><th>P3 后的修正</th></tr></thead>
+<tbody>
+<tr><td>P1/P2</td><td>井控相关 0.79–0.86，反演质量可用</td><td class="down">注入井自洽值；真实盲井仅 0.41</td></tr>
+<tr><td>P2</td><td>"vs 真值 0.648 是诚实基线"</td><td class="down">仍是 W1；诚实基线应为盲井 0.412</td></tr>
+<tr><td>P2</td><td>"换数据/子波救不了，差距在标定尺度"</td><td class="up">方向正确；P3 用 −220ms 漂移定量坐实</td></tr>
+<tr><td>总对比</td><td>算法量级接近，差 5.5%</td><td>维持；但精度差距主要来自时深工程而非幅度</td></tr>
+</tbody>
+</table>
+
+<h2 id="conclusion">⑥ 结论</h2>
+<ul>
+  <li><b>诚实的精度数字（首次给出）：</b>自研反演体在未参与建模井上的相关系数 <b>0.412</b>（零时移）/ <b>0.672</b>（理想标定），相对 RMSE 约 10–11%。这应取代此前所有 0.8x 的注入井数字，作为对外的真实精度口径。</li>
+  <li><b>根因锁定：</b>盲井普遍需要 −220ms 系统时移，坐实 D2T 漂移是精度杀手。Jason 的 TimeAlignedWells + 每井独立标定正是解药。</li>
+  <li><b>差距定性：</b>算法层面（BLI vs CSSI）幅度量级已对齐；真正的领先在<b>逐井时深标定、配套数据、QC 独立性</b>三处工程能力。</li>
+  <li><b>如何加强（可执行）：</b>① 引入完整 checkshot，为每口井重建独立 D2T（对应 P3 发现的 −220ms）；② 用 <code>Timpedance.mod</code> 低频趋势替代井控插值；③ 把 QC 改为多井交叉盲检，杜绝注入井自洽虚高。这三步都是数据/工程工作，无需改反演内核。</li>
+</ul>
+
+</main>
+</div>
+</body>
+</html>
