@@ -110,6 +110,8 @@ struct BLIParams
     float		cutoff_hz = 8.f;	// 趋势低通截止频率 (Hz)
     bool		filter_trends = false;	// 反演前低通滤波趋势
     bool		preserve_low_freq = false; // 低频取趋势、高频取反演
+    float		output_lp_hz = 0.f;	// 输出 AI 低通截止 (Hz; 0=不滤波)。
+				// P5 诊断：反演高频过冲有害，低通到 ~8Hz 可显著提升井控吻合
 };
 
 /*! 当前工区可用的三维地震体（name, MultiID字符串） */

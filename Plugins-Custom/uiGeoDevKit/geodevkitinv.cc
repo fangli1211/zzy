@@ -2283,6 +2283,27 @@ bool GeoDevInv::runBayesianInversion( const QString& seikey, const Grid3D& grid,
 	else
 	    lnFinal = lnInv;
 
+	// P5: optional output low-pass to suppress high-frequency overshoot.
+	// Diagnostics showed BLI injects excessive >10Hz AI energy that does not
+	// match well logs; low-passing the log-impedance to ~8Hz raises well
+	// agreement substantially. 0 => no filtering (legacy behaviour).
+	std::vector<float> lpOut;
+	if ( prm.output_lp_hz>0.f )
+	{
+	    // Smooth ONLY the perturbation lnFinal-mu, then add mu back, so the
+	    // low-frequency trend stays untouched (no systematic DC shift).
+	    // Use boundary-clamped Gaussian smoothing (equivalent to a low-pass)
+	    // rather than the FFT lowPassTrace: the latter zero-pads to nextPow2(2n)
+	    // and wrap-around corrupts the ends of a full-length 1001-sample trace.
+	    const float sm_ms = 1000.f/( 6.2831853f*prm.output_lp_hz );
+	    std::vector<float> pert( nz );
+	    for ( int k=0; k<nz; k++ )
+		pert[k] = lnFinal[k] - mu[k];
+	    smoothGauss( pert, (float)dt, sm_ms, lpOut );
+	    for ( int k=0; k<nz; k++ )
+		lnFinal[k] = mu[k] + lpOut[k];
+	}
+
 	// 输出道与统计（trend 有效掩膜外输出置空 NaN）
 	for ( int k=0; k<nz; k++ )
 	{

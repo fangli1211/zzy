@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P5 · 瓶颈诊断：高频过冲与去噪</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#fef3c7;color:#92400e;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:25px;font-weight:700;line-height:1.2;margin:4px 0}.kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P5<br>瓶颈诊断</h1>
+  <div class="sub">高频过冲 · 去噪实验 · 定位算法瓶颈 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#route">① 分岔：数据 or 算法</a>
+    <a href="#spec">② 频谱诊断</a>
+    <a href="#sweep">③ 低通扫描</a>
+    <a href="#impl">④ 工程实现与踩坑</a>
+    <a href="#verify">⑤ 盲检验证</a>
+    <a href="#truth">⑥ 残酷的真相</a>
+    <a href="#conclusion">⑦ 结论与下一步</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P5 · BOTTLENECK DIAGNOSIS</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">接着补差距路线图的第一步：搞清带限段（4–40Hz）相关只有 0.24–0.48 的瓶颈在哪。做了三层诊断——频谱、低通扫描、盲检验证——得到一个<b>喜忧参半</b>的结论：反演的高频输出（&gt;10Hz）其实<b>几乎全是噪声</b>，砍掉它，井控相关从 0.65 抬到 <b>0.87</b>（留一盲井 0.65→0.75）；但低通后的输出与"纯低频趋势"几乎完全相同——<b>说明当前 BLI 反演在高频上基本没有产生有效信息</b>。这既给出一个实用的去噪开关，也把真正该攻的方向锁死在<b>算法链（稀疏脉冲高频重构）</b>上。</p>
+
+<div class="grid cols-4">
+  <div class="card warn"><div class="label">低通前相关</div><div class="kpi">0.65<span>注入井 W1</span></div></div>
+  <div class="card good"><div class="label">8Hz 低通后</div><div class="kpi">0.87<span>+0.22</span></div></div>
+  <div class="card good"><div class="label">留一盲井 W5</div><div class="kpi">0.65→0.75<span>非过拟合</span></div></div>
+  <div class="card bad"><div class="label">高频保留率</div><div class="kpi">5.6%<span>94% 是噪声</span></div></div>
+</div>
+
+<h2 id="route">① 分岔判断：数据问题还是算法问题</h2>
+<p>补差距前必须先定位瓶颈，否则会像 P2 那样凭猜测白忙。设计了"天花板测试"：用每口井的真实时间域 AI 算反射系数、卷积子波得到合成道，与井旁地震道求相关——这是"数据能达到的上限"。</p>
+<table>
+<thead><tr><th>检验</th><th>结果</th><th>判读</th></tr></thead>
+<tbody>
+<tr><td>反演报告的合成 vs 地震</td><td class="up">0.85–0.88</td><td>反演能很好拟合地震</td></tr>
+<tr><td>反演 AI 合成 vs 地震（同子波）</td><td>0.50–0.66</td><td>换子波差异大 → 子波非唯一</td></tr>
+<tr><td>真实 AI 合成 vs 地震（天花板）</td><td class="down">0.06–0.50</td><td>因子波不匹配，此路判据失效</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>天花板测试未能直接定论</b>：不同子波给出矛盾的"天花板"，说明子波与反射系数的相对时移/极性难以可靠分离。于是转向更干净的<b>频谱诊断</b>——不依赖子波假设。</div>
+
+<h2 id="spec">② 频谱诊断：反演高频能量虚高</h2>
+<p>比较真值 AI 与反演 AI 的反射系数振幅谱（log10，按频段）。窗口 1100–2100ms：</p>
+<table>
+<thead><tr><th>井</th><th>来源</th><th>2–4Hz</th><th>4–8Hz</th><th>8–16Hz</th><th>16–30Hz</th><th>30–50Hz</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>真值</td><td>−1.03</td><td>−0.89</td><td>−0.66</td><td>−0.39</td><td>−0.34</td></tr>
+<tr><td>W1</td><td>反演</td><td>−1.15</td><td>−1.04</td><td>−0.60</td><td class="up">−0.11</td><td class="up">−0.17</td></tr>
+<tr><td>W2</td><td>真值</td><td>−1.26</td><td>−1.18</td><td>−0.74</td><td>−0.59</td><td>−0.32</td></tr>
+<tr><td>W2</td><td>反演</td><td>−1.09</td><td>−1.11</td><td>−0.53</td><td class="up">−0.20</td><td class="up">−0.11</td></tr>
+<tr><td>W4</td><td>真值</td><td>−0.60</td><td>−0.54</td><td>−0.64</td><td>−0.56</td><td>−0.54</td></tr>
+<tr><td>W4</td><td>反演</td><td>−0.64</td><td>−0.91</td><td>−0.91</td><td class="up">−0.29</td><td class="up">−0.33</td></tr>
+</tbody>
+</table>
+<div class="note"><b>清晰证据：</b>反演在 16–50Hz 的能量普遍比真值高 <b>0.2–0.5 个数量级</b>——高频过冲。这与测井曲线本身平滑（高频能量低）的物理事实矛盾，是反演引入的噪声。</div>
+
+<h2 id="sweep">③ 低通扫描：8Hz 是甜点</h2>
+<p>把反演体 AI 做不同截止频率低通，再与真值求相关（零时移）。若低通能提升相关，证明高频有害：</p>
+<table>
+<thead><tr><th>井</th><th>原始(100Hz)</th><th>4Hz</th><th>8Hz</th><th>12Hz</th><th>16Hz</th><th>30Hz</th></tr></thead>
+<tbody>
+<tr><td>W1 注入</td><td>0.660</td><td>0.829</td><td class="up">0.861</td><td>0.850</td><td>0.832</td><td>0.749</td></tr>
+<tr><td>W2 LF内</td><td>0.628</td><td>0.852</td><td class="up">0.858</td><td>0.849</td><td>0.822</td><td>0.717</td></tr>
+<tr><td>W3 LF内</td><td>0.595</td><td>0.740</td><td class="up">0.751</td><td>0.766</td><td>0.730</td><td>0.610</td></tr>
+<tr><td>W4 LF内</td><td>0.650</td><td>0.755</td><td class="up">0.810</td><td>0.804</td><td>0.766</td><td>0.664</td></tr>
+<tr><td>W5 盲检</td><td>0.643</td><td>0.745</td><td class="up">0.740</td><td>0.741</td><td>0.750</td><td>0.695</td></tr>
+</tbody>
+</table>
+<p>所有井在 8–12Hz 附近达到峰值，截止频率高于 16Hz 后相关持续下降。<b>8Hz 是稳健的甜点</b>，且对留一盲井 W5 同样成立（0.643→0.740），非过拟合。</p>
+
+<h2 id="impl">④ 工程实现与踩坑</h2>
+<p>新增环境变量 <code>OD_GEODEVKIT_INV_OUTPUT_LP</code>（Hz，0=不滤波），作用于 BLI 输出。BLI 参数结构、UI env 注入、报告字段均已加。改动文件：<code>geodevkitinv.h/.cc</code>、<code>uigeodevkitinv.cc</code>。</p>
+<div class="note bad"><b>踩坑 1（FFT 边界）：</b>最初复用 <code>lowPassTrace</code>（FFT 补零到 nextPow2(2n)），对 1001 点全长道产生 wrap-around，AI 道 std 从 2.2e6 暴增到 4.7e6、min 掉到 8.2e4，相关崩到 0.38。改用边界钳位的 <code>smoothGauss</code>（sigma≈1/(2πf)）解决。</div>
+<div class="note bad"><b>踩坑 2（DC 偏移）：</b>直接对 lnFinal 平滑会连低频一起平滑，与未变的趋势基准 mu 对不上，引入系统偏差。改为<b>只对扰动 lnFinal−mu 平滑，再加回 mu</b>，保持低频趋势不变。</div>
+<p>修复后端到端重跑（<code>amberjack_W1_P5lp8b_W5</code>，留一法排除 W5）：<code>inv_well_corr=0.938</code>、RMSE=4.38%、扰动 3.97%→0.32%。</p>
+
+<h2 id="verify">⑤ 盲检验证：全井一致提升</h2>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>P4 零时移</th><th>P5 低通 零时移</th><th>P5 最佳时移</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td><span class="tag red">注入</span></td><td>0.665</td><td class="up">0.870</td><td>+2ms</td></tr>
+<tr><td>W2</td><td><span class="tag green">LF内</span></td><td>0.635</td><td class="up">0.866</td><td>+6ms</td></tr>
+<tr><td>W3</td><td><span class="tag green">LF内</span></td><td>0.619</td><td class="up">0.797</td><td>+8ms</td></tr>
+<tr><td>W4</td><td><span class="tag green">LF内</span></td><td>0.664</td><td class="up">0.815</td><td>+0ms</td></tr>
+<tr><td>W5</td><td><span class="tag green">盲检</span></td><td>0.651</td><td class="up">0.747</td><td>−72ms</td></tr>
+</tbody>
+</table>
+<p>所有井提升，最佳时移收敛到 ±8ms（此前 W2/W3/W4 需 −214~−232ms）。留一盲井 W5 从 0.651→0.747，确认非过拟合。</p>
+
+<h2 id="truth">⑥ 残酷的真相：低通 = 抹掉反演贡献</h2>
+<div class="note bad"><b>必须诚实报告：</b>进一步检查发现，8Hz 低通后反演体的反射系数能量只剩 <b>5.6%</b>（P4 的 0.0123 → P5 的 0.00069），输出与"纯低频趋势"几乎完全相同（W1 相关 0.856 vs 纯趋势 0.854，W5 0.743 vs 0.742）。<br><br>这意味着：<b>0.87 的相关基本来自低频趋势模型，而非反演的高频结果</b>。反演注入的 94% 高频成分与井真值不匹配，是噪声。</div>
+<p>换句话说，我们得到了一个两难：</p>
+<ul>
+  <li><b>保留高频</b>：反演"看起来"做了很多细节，但与井真值的相关只有 0.65，且高频是噪声。</li>
+  <li><b>低通去噪</b>：相关升到 0.87，但输出退化成低频趋势插值，反演算法相当于"白跑"。</li>
+</ul>
+<p>这不是失败——它精确回答了"差距在哪"：<b>低频模型是对的（0.85 吻合），高频反演是失效的</b>。Jason 的稀疏脉冲之所以强，正是因为它能在高频段产生与井吻合的稀疏反射系数，而当前 BLI 做不到。</p>
+
+<h2 id="conclusion">⑦ 结论与下一步</h2>
+<ul>
+  <li><b>瓶颈定位完成：</b>不是数据问题、不是时深问题（P4 已修）、不是子波问题——是<b>BLI 反演的高频重构失效</b>。94% 高频输出是噪声。</li>
+  <li><b>实用成果：</b>新增 <code>OD_GEODEVKIT_INV_OUTPUT_LP</code> 去噪开关，8Hz 可把井控相关从 0.65 抬到 0.87；作为可选输出模式保留。</li>
+  <li><b>诚实基线：</b>当前系统的真实精度 = 低频趋势水平（相关约 0.85 注入井 / 0.75 盲井）。高频细节尚未有效恢复。</li>
+  <li><b>下一步（算法链 P7）：</b>换成 <b>L1 稀疏脉冲反演</b>（FISTA / ISTA），目标是产生与井吻合的稀疏反射系数，把带限相关从 0.3 提到 0.6+。这是真正对标 Jason CSSI 的一步，也是补差距的硬骨头。此前 FISTA 在 P1 测过但因 bug 环境和默认参数不利而未体现优势，需在修复后的干净基线上重测。</li>
+</ul>
+<div class="note warn"><b>路线图状态：</b>P5 诊断完成 → 判定走算法链 → 进入 P7（稀疏脉冲）。数据链（P6）的子波问题已在此顺带澄清：子波非唯一，但换子波不解决高频失效。</div>
+
+</main>
+</div>
+</body>
+</html>

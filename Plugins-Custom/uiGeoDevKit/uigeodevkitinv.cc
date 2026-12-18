@@ -1444,6 +1444,10 @@ void uiGeoDevKitInvDlg::runInversion()
 	prm.cutoff_hz = (float)cutofffld_->value();
 	prm.filter_trends = filterchk_->isChecked();
 	prm.preserve_low_freq = preservechk_->isChecked();
+	{
+	    const QByteArray olp = qgetenv("OD_GEODEVKIT_INV_OUTPUT_LP");
+	    if ( !olp.isEmpty() ) prm.output_lp_hz = olp.toFloat();
+	}
 
 	busy_ = true;
 	prog_->setValue( 0 );
@@ -2816,6 +2820,8 @@ void uiGeoDevKitInvDlg::runAuto( const QString& dir )
 	    txt += "bli_noisepct=" + QByteArray::number( noisepctfld_->value(), 'g', 8 ) + "\n";
 	    txt += "bli_cutoff=" + QByteArray::number( cutofffld_->value(), 'g', 8 ) + "\n";
 	    txt += "bli_filter=" + QByteArray::number( filterchk_->isChecked() ? 1 : 0 ) + "\n";
+	    txt += "bli_output_lp=" + QByteArray::number(
+		    qgetenv("OD_GEODEVKIT_INV_OUTPUT_LP").toFloat(), 'g', 8 ) + "\n";
 	    txt += "bli_preserve=" + QByteArray::number( preservechk_->isChecked() ? 1 : 0 ) + "\n";
 	    txt += "bli_wavelet=" + wavcombo_->currentText().toUtf8() + "\n";
 	}
