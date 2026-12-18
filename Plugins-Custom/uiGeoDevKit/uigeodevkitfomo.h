@@ -69,6 +69,7 @@ private:
     void		openModelPainter3D();
     void		envCheck();
     void		runForward();
+    void		runDemoSteps( const QString& dir );
     void		renderSeis();
     void		saveSeis();
     void		saveImage();

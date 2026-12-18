@@ -451,6 +451,33 @@ void uiGeoDevKitVelModelDlg::showDlg()
     theveldlg->raise();
     theveldlg->activateWindow();
 
+    // 分步截图（操作手册）：先抓示例模型，再抓改密度/断距后的状态。
+    const QByteArray stepsenv = qgetenv( "OD_GEODEVKIT_VELMODEL_STEPS" );
+    if ( !stepsenv.isEmpty() )
+    {
+	QTimer::singleShot( 1200, theveldlg, [stepsenv](){
+	    if ( !theveldlg ) return;
+	    const QString dir = QString::fromLocal8Bit( stepsenv.constData() );
+	    QDir().mkpath( dir );
+	    QApplication::processEvents();
+	    theveldlg->grab().save( dir + QStringLiteral("/steps_01_示例模型.png") );
+	    if ( !theveldlg->model_->layers_.isEmpty() )
+		theveldlg->model_->layers_[0].rho_ = 2600.f;
+	    if ( !theveldlg->model_->faults_.isEmpty() )
+		theveldlg->model_->faults_[0].throw_ = 15.f;
+	    theveldlg->refreshLayers();
+	    theveldlg->refreshFaults();
+	    theveldlg->refreshSources();
+	    theveldlg->refreshInfo();
+	    QApplication::processEvents();
+	    theveldlg->grab().save( dir + QStringLiteral("/steps_02_改密度断距.png") );
+	    theveldlg->canvas_->grab().save( dir + QStringLiteral("/steps_03_画布.png") );
+	    QFile done( dir + QStringLiteral("/steps_done.txt") );
+	    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+		QTextStream(&done) << QStringLiteral("ok=1\nsteps=3\n");
+	} );
+    }
+
     // 自动验收：OD_GEODEVKIT_VELMODEL_AUTO=<目录> 时延迟截图并导出模型。
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_VELMODEL_AUTO" );
     if ( !autoenv.isEmpty() )

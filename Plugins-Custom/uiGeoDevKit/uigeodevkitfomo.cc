@@ -128,6 +128,20 @@ void uiGeoDevKitFomoDlg::showDlg()
     thedlg->raise();
     thedlg->activateWindow();
 
+    // 分步截图演示：OD_GEODEVKIT_FOMO_STEPS=<目录> 时按操作步骤逐步抓图，
+    // 每步输出 steps_NN_<名称>.png 与 steps_report.txt，供操作手册逐步骤配图。
+    // 与 *_AUTO 验收互不干扰（两者可同时设置，各自独立输出）。
+    const QByteArray stepsenv = qgetenv( "OD_GEODEVKIT_FOMO_STEPS" );
+    if ( !stepsenv.isEmpty() )
+    {
+	QTimer::singleShot( 1200, thedlg, [stepsenv](){
+	    if ( !thedlg ) return;
+	    const QString dir = QString::fromLocal8Bit( stepsenv.constData() );
+	    QDir().mkpath( dir );
+	    thedlg->runDemoSteps( dir );
+	} );
+    }
+
     // 自动验收：OD_GEODEVKIT_FOMO_AUTO=<截图目录> 时延迟跑一遍默认正演，
     // 完成后把整个对话框截图写到该目录，便于无人值守复核。
     // OD_GEODEVKIT_FOMO_PAINTER_APPLY=1 时先打开三维建模器，修改密度/断距后
@@ -1105,6 +1119,124 @@ void uiGeoDevKitFomoDlg::runForward()
 	 .arg(QString::fromUtf8(rep.buf()).trimmed()) );
     renderSeis();
 }
+
+void uiGeoDevKitFomoDlg::runDemoSteps( const QString& dir )
+{
+    // 分步截图用于操作手册：逐步改变界面状态并抓图，跳过会弹出模态对话框的
+    // envCheck()/saveImage()/saveSeis()，改为直接写文件 + 在日志留痕。
+    QDir().mkpath( dir );
+    int istep = 0;
+    auto shot = [&]( const QString& name )
+    {
+	++istep;
+	log( QStringLiteral("【步骤 %1】%2").arg(istep).arg(name) );
+	QApplication::processEvents();
+	QApplication::sendPostedEvents();
+	const QString fn = dir + QStringLiteral("/steps_%1_%2.png")
+			 .arg(istep,2,10,QLatin1Char('0')).arg(name);
+	grab().save( fn );
+	log( QStringLiteral("        已保存截图：%1").arg(fn) );
+    };
+
+    log( QStringLiteral("===== 操作手册分步截图开始 =====") );
+    shot( QStringLiteral("01_打开对话框") );
+    shot( QStringLiteral("02_计算环境") );
+
+    // 维度/波型按环境切换，真实复现手册里的选择步骤
+    const bool d3 = qgetenv("OD_GEODEVKIT_FOMO_3D")=="1";
+    const bool elast = qgetenv("OD_GEODEVKIT_FOMO_ELASTIC")=="1";
+    if ( d3 )
+    {
+	dimcombo_->setCurrentIndex( 1 );
+	QApplication::processEvents();
+	shot( QStringLiteral("03_切换3D") );
+    }
+    if ( elast )
+    {
+	wavecombo_->setCurrentIndex( 1 );
+	buildVSModel();
+	QApplication::processEvents();
+	shot( QStringLiteral("04_切换弹性波") );
+    }
+
+    // 环境自检（无模态框版本：只把信息写进日志区）
+    {
+	GeoDevJuliaBridge br;
+	br.setExecutable( juliaexe_->text().toLocal8Bit().constData() );
+	br.setScriptDir( scriptdir_->text().toLocal8Bit().constData() );
+	br.setDepot( depot_->text().toLocal8Bit().constData() );
+	BufferString ver, err;
+	if ( br.version(ver,err) )
+	    log( QStringLiteral("环境自检 - Julia: %1")
+		 .arg(QString::fromUtf8(ver.buf()).trimmed()) );
+	BufferString rep;
+	if ( br.environment(rep,err) )
+	    log( QStringLiteral("环境自检 - Fomo/CUDA OK: %1")
+		 .arg(QString::fromUtf8(rep.buf()).trimmed()) );
+	else
+	    log( QStringLiteral("环境自检 - 失败: %1")
+		 .arg(QString::fromUtf8(err.buf()).trimmed()) );
+    }
+    shot( QStringLiteral("05_环境自检") );
+
+    buildModel();
+    if ( elast ) buildVSModel();
+    QApplication::processEvents();
+    shot( QStringLiteral("06_生成速度模型") );
+
+    // 运行正演（同步执行，完成后界面已有炮记录预览与统计日志）
+    runForward();
+    QApplication::processEvents();
+    shot( QStringLiteral("07_运行正演结果") );
+
+    // 导出炮记录 f32 / PNG（直接写文件，不弹保存对话框）
+    if ( !seis_.empty() && pixitem_ )
+    {
+	QFile f( dir + QStringLiteral("/steps_shot.f32") );
+	if ( f.open(QIODevice::WriteOnly) )
+	    f.write( (const char*)seis_.data(), (qint64)(seis_.size()*sizeof(float)) );
+	pixitem_->pixmap().save( dir + QStringLiteral("/steps_shot_preview.png") );
+	log( QStringLiteral("炮记录已导出（%1 采样）").arg((qlonglong)seis_.size()) );
+    }
+    shot( QStringLiteral("08_导出炮记录") );
+
+    // 分量切换（若多分量可用）
+    if ( compcombo_ && compcombo_->count()>1 )
+    {
+	compcombo_->setCurrentIndex( 1 );
+	renderSeis();
+	QApplication::processEvents();
+	shot( QStringLiteral("09_切换分量") );
+    }
+
+    // 步骤清单
+    QFile rep( dir + QStringLiteral("/steps_report.txt") );
+    if ( rep.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	QTextStream ts( &rep );
+	ts << QStringLiteral("dim=%1\nwave=%2\ncomponent=%3\nnrec=%4\nnt=%5\nsamples=%6\n")
+	      .arg(d3?QStringLiteral("3d"):QStringLiteral("2d"))
+	      .arg(elast?QStringLiteral("elastic"):QStringLiteral("acoustic"))
+	      .arg(compcombo_?compcombo_->currentText():QStringLiteral("-"))
+	      .arg(nrec_).arg(ntout_).arg((qlonglong)seis_.size());
+	if ( !seis_.empty() )
+	{
+	    float mx=0.f;
+	    for ( float v : seis_ ) mx = std::max(mx,std::fabs(v));
+	    ts << QStringLiteral("maxabs=%1\n").arg(mx,0,'g',8);
+	}
+	ts << QStringLiteral("steps=%1\n").arg(istep);
+    }
+    log( QStringLiteral("===== 分步截图完成：%1 张 =====").arg(istep) );
+
+    QFile done( dir + QStringLiteral("/steps_done.txt") );
+    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	QTextStream ts( &done );
+	ts << QStringLiteral("ok=1\nsteps=%1\n").arg(istep);
+    }
+}
+
 
 void uiGeoDevKitFomoDlg::renderSeis()
 {

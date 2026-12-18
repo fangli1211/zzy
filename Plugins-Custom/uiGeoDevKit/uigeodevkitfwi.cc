@@ -41,6 +41,7 @@ ________________________________________________________________________
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
+#include <QTextStream>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -117,6 +118,40 @@ void uiGeoDevKitFWIDlg::showDlg()
     thedlg->show();
     thedlg->raise();
     thedlg->activateWindow();
+
+    // 分步截图（操作手册）：运行前 → 运行后 → 各成果图切换。
+    const QByteArray stepsenv = qgetenv( "OD_GEODEVKIT_FWI_STEPS" );
+    if ( !stepsenv.isEmpty() )
+    {
+	thedlg->autoMode_ = true;
+	const QByteArray nitenv = qgetenv("OD_GEODEVKIT_FWI_NITER");
+	if ( !nitenv.isEmpty() ) thedlg->niterfld_->setValue( nitenv.toInt() );
+	const QByteArray benv = qgetenv("OD_GEODEVKIT_FWI_BACKEND");
+	if ( !benv.isEmpty() ) thedlg->backendfld_->setCurrentIndex( benv.toInt() );
+	QTimer::singleShot( 1200, thedlg, [stepsenv](){
+	    if ( !thedlg ) return;
+	    const QString dir = QString::fromLocal8Bit( stepsenv.constData() );
+	    QDir().mkpath( dir );
+	    QApplication::processEvents();
+	    thedlg->grab().save( dir + QStringLiteral("/steps_01_运行前.png") );
+	    thedlg->runInversion();
+	    QApplication::processEvents();
+	    thedlg->grab().save( dir + QStringLiteral("/steps_02_运行后.png") );
+	    const int nfig = thedlg->figcombo_->count();
+	    for ( int i=0; i<nfig; i++ )
+	    {
+		thedlg->figcombo_->setCurrentIndex( i );
+		thedlg->showFigure( i );
+		QApplication::processEvents();
+		thedlg->grab().save( dir + QStringLiteral("/steps_1%1_成果图%2.png")
+				 .arg(i).arg(i+1) );
+	    }
+	    QFile done( dir + QStringLiteral("/steps_done.txt") );
+	    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+		QTextStream(&done) << QStringLiteral("ok=1\nfigures=%1\n").arg(nfig);
+	} );
+	return;
+    }
 
     // 无人值守验收：OD_GEODEVKIT_FWI_AUTO=<截图目录> 时自动跑一遍默认反演，
     // 完成后把整个对话框截图与结果摘要写到该目录。

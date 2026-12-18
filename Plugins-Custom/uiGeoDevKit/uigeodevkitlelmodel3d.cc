@@ -401,6 +401,33 @@ void uiGeoDevKitVelModel3DDlg::showDlg()
     thevel3ddlg->raise();
     thevel3ddlg->activateWindow();
 
+    // 分步截图（操作手册）：示例模型 → 改密度/断距 → 切片画布。
+    const QByteArray stepsenv = qgetenv( "OD_GEODEVKIT_VELMODEL3D_STEPS" );
+    if ( !stepsenv.isEmpty() )
+    {
+	QTimer::singleShot( 1200, thevel3ddlg, [stepsenv](){
+	    if ( !thevel3ddlg ) return;
+	    const QString dir = QString::fromLocal8Bit( stepsenv.constData() );
+	    QDir().mkpath( dir );
+	    QApplication::processEvents();
+	    thevel3ddlg->grab().save( dir + QStringLiteral("/steps_01_示例模型.png") );
+	    if ( !thevel3ddlg->model_->layers_.isEmpty() )
+		thevel3ddlg->model_->layers_[0].rho_ = 2600.f;
+	    if ( !thevel3ddlg->model_->faults_.isEmpty() )
+		thevel3ddlg->model_->faults_[0].throw_ = 8.f;
+	    thevel3ddlg->refreshLayers();
+	    thevel3ddlg->refreshFaults();
+	    thevel3ddlg->refreshSources();
+	    thevel3ddlg->refreshInfo();
+	    QApplication::processEvents();
+	    thevel3ddlg->grab().save( dir + QStringLiteral("/steps_02_改密度断距.png") );
+	    thevel3ddlg->canvas_->grab().save( dir + QStringLiteral("/steps_03_切片画布.png") );
+	    QFile done( dir + QStringLiteral("/steps_done.txt") );
+	    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+		QTextStream(&done) << QStringLiteral("ok=1\nsteps=3\n");
+	} );
+    }
+
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_VELMODEL3D_AUTO" );
     if ( !autoenv.isEmpty() )
 	QTimer::singleShot( 1200, thevel3ddlg, [autoenv](){
