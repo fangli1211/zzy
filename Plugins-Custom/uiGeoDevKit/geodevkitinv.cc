@@ -211,6 +211,11 @@ struct WellAccess
     double			coverT1 = 0.0;
     QStringList			logsFound;
     QStringList			allLogNames;
+    // Optional time-domain AI table (Jason TimeAlignedWells). When set,
+    // sampleAt() reads AI directly by TWT, bypassing the D2T model.
+    std::vector<double>		twtai_t;	// ms
+    std::vector<float>		twtai_v;	// ai, SI style
+    bool			twtai_ok = false;
 };
 
 static bool logMean( const Well::Log* log, double& mean )
@@ -416,6 +421,36 @@ static bool openWell( const QString& wellname, WellAccess& wa, QString& err )
     wa.inl = bid.inl();
     wa.crl = bid.crl();
 
+    // Optional external time-domain AI table (e.g. Jason TimeAlignedWells).
+    // Format: plain text, one "TWT_ms  AI" per line; '#' comments allowed.
+    {
+	const QByteArray tfa = qgetenv("OD_GEODEVKIT_INV_AI_TWT_FILE");
+	if ( !tfa.isEmpty() )
+	{
+	    QFile fin( QString::fromLocal8Bit(tfa.constData()) );
+	    if ( fin.open(QIODevice::ReadOnly | QIODevice::Text) )
+	    {
+		while ( !fin.atEnd() )
+		{
+		    const QByteArray line = fin.readLine().trimmed();
+		    if ( line.isEmpty() || line.startsWith('#') )
+			continue;
+		    const QList<QByteArray> f = line.split('\t');
+		    bool ok1=false, ok2=false;
+		    const double t = f.value(0).toDouble(&ok1);
+		    const float  a = f.value(1).toFloat(&ok2);
+		    if ( ok1 && ok2 && a>0.f && !mIsUdf(a) )
+		    {
+			wa.twtai_t.push_back( t );
+			wa.twtai_v.push_back( a );
+		    }
+		}
+		fin.close();
+		wa.twtai_ok = !wa.twtai_t.empty();
+	    }
+	}
+    }
+
     const Well::LogSet& logs = wa.wd->logs();
     for ( int i=0; i<logs.size(); i++ )
 	wa.allLogNames.append(
@@ -548,6 +583,28 @@ static void sampleAt( const WellAccess& wa, double twt, SampleVals& sv )
     const float vp = logValueAt( wa.vp, dah, wa.vpScale );
     const float vs = logValueAt( wa.vs, dah, wa.vsScale );
     float ai = logValueAt( wa.ai, dah, wa.aiScale );
+
+    // Jason time-domain AI bypasses the D2T model entirely.
+    if ( wa.twtai_ok )
+    {
+	const double tms = twt * 1000.0;
+	const int n = (int)wa.twtai_t.size();
+	if ( tms<=wa.twtai_t.front() )	    ai = wa.twtai_v.front();
+	else if ( tms>=wa.twtai_t.back() )  ai = wa.twtai_v.back();
+	else
+	{
+	    int lo=0, hi=n-1;
+	    while ( hi-lo>1 )
+	    {
+		const int mid=(lo+hi)/2;
+		if ( wa.twtai_t[mid]<=tms ) lo=mid; else hi=mid;
+	    }
+	    const double dt=wa.twtai_t[hi]-wa.twtai_t[lo];
+	    const double w = dt>0.0 ? (tms-wa.twtai_t[lo])/dt : 0.0;
+	    ai = (float)( (double)wa.twtai_v[lo]*(1.0-w)
+			+ (double)wa.twtai_v[hi]*w );
+	}
+    }
 
     if ( wa.aiFromVpRho && !mIsUdf(vp) && !mIsUdf(rho) &&
 	 vp>100.f && rho>100.f )
