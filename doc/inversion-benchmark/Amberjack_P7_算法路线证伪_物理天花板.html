@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P7 · 算法路线证伪：物理天花板</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#fee2e2;color:#991b1b;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:25px;font-weight:700;line-height:1.2;margin:4px 0}.kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P7<br>算法路线证伪</h1>
+  <div class="sub">稀疏脉冲 · 物理天花板 · 负面结论 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#hypo">① 假设与判据</a>
+    <a href="#sparsity">② 先决判据：稀疏度</a>
+    <a href="#ideal">③ 理想往返：0.87</a>
+    <a href="#real">④ 真实道：阴性</a>
+    <a href="#ceiling">⑤ 物理天花板：0.33</a>
+    <a href="#conclusion">⑥ 结论与路线图更新</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P7 · ALGORITHM ROUTE FALSIFICATION</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">P5 把瓶颈锁定在"高频反演失效"后，P7 要回答路线图上的关键分岔：<b>换算法（L1 稀疏脉冲对标 Jason CSSI）能不能补上高频</b>？我用四步做了严格证伪——先决判据证明真实反射系数<b>确实稀疏</b>（L1 原理成立），理想往返测试 FISTA 能恢复 <b>0.87</b>，但一旦换成真实地震道，FISTA 补回的高频<b>全部拉低相关</b>（盲井 0.749→0.35 甚至负）。最后的物理天花板测试给出根因：即使用真实井 AI + 官方子波 + ±120ms 时移余量，合成道与地震道相关也只有 <b>0.33</b>。<b>结论：换算法路线走不通，瓶颈是地震高频与井真值的物理不匹配，不是算法。</b>这是一个诚实但重要的负面结论——它把补差距的最后一公里从"改算法"重新定位到"数据物理 / 井震联合标定"。</p>
+
+<div class="grid cols-4">
+  <div class="card good"><div class="label">先决判据：稀疏度</div><div class="kpi">60–82%<span>top10% 能量占比</span></div></div>
+  <div class="card good"><div class="label">理想往返恢复</div><div class="kpi">0.87<span>无噪声，nf=0.005</span></div></div>
+  <div class="card bad"><div class="label">真实道 FISTA</div><div class="kpi">0.749→0.35<span>盲井 W5，反而下降</span></div></div>
+  <div class="card bad"><div class="label">物理天花板</div><div class="kpi">0.33<span>真值合成 vs 地震</span></div></div>
+</div>
+
+<h2 id="hypo">① 假设与判据</h2>
+<p>P5 发现：BLI 高频输出 94% 是噪声，低通到 8Hz 后输出≈纯低频趋势，井控相关 0.65→0.87。当时把希望寄托在"算法链"——用 L1 稀疏脉冲（Jason CSSI 的核心）产生与井吻合的高频反射系数。P7 用四步判决这个假设：</p>
+<table>
+<thead><tr><th>步骤</th><th>要回答的问题</th><th>判据</th></tr></thead>
+<tbody>
+<tr><td>② 先决判据</td><td>真实反射系数稀疏吗？</td><td>若不稀疏，L1 原理上不该优于 BLI → 直接放弃</td></tr>
+<tr><td>③ 理想往返</td><td>干净条件下 FISTA 能恢复吗？</td><td>若连无噪声都恢复不了，算法本身有问题</td></tr>
+<tr><td>④ 真实道</td><td>真实地震道上能重现提升吗？</td><td>若能，值得做成插件功能</td></tr>
+<tr><td>⑤ 物理天花板</td><td>地震高频里到底有没有井级信息？</td><td>若天花板低，任何算法都无能为力</td></tr>
+</tbody>
+</table>
+
+<h2 id="sparsity">② 先决判据：真实反射系数确实稀疏</h2>
+<p>从 5 口井的时间域 AI 真值算反射系数 <code>r=0.25·(ln a[k+1]−ln a[k-1])</code>，算 Gini 系数、峰度、top10% 能量占比、有效非零数：</p>
+<table>
+<thead><tr><th>井</th><th>Gini</th><th>峰度</th><th>top10% 能量</th><th>&gt;10%峰值点数</th><th>判读</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>0.581</td><td>10.8</td><td class="up">72.7%</td><td>223</td><td>稀疏</td></tr>
+<tr><td>W2</td><td>0.577</td><td>17.1</td><td class="up">82.0%</td><td>134</td><td>强稀疏</td></tr>
+<tr><td>W3</td><td>0.497</td><td>5.3</td><td>59.7%</td><td>282</td><td>中等稀疏</td></tr>
+<tr><td>W4</td><td>0.515</td><td>4.9</td><td>59.5%</td><td>273</td><td>中等稀疏</td></tr>
+<tr><td>W5</td><td>0.493</td><td>8.0</td><td>59.9%</td><td>205</td><td>中等稀疏</td></tr>
+</tbody>
+</table>
+<p>对比反演体（P4 修复版）的反射系数：top10% 能量只占 45–76%，有效非零点更多（如 W5：396 vs 真值 205）——<b>反演确实比真值更"分散"</b>，符合 L2/L1 正则不足的特征。峰度 5–17 说明真值反射系数是尖峰长尾分布，**L1 稀疏假设原理上成立**，值得继续测。</p>
+<div class="note good"><b>先决判据通过</b>：真实反射系数稀疏（top10% 能量 60–82%），L1 稀疏脉冲的物理假设在这批数据上是对的。这一步排除了"因为数据不稀疏所以 L1 无效"的借口。</div>
+
+<h2 id="ideal">③ 理想往返：FISTA 能恢复 0.87</h2>
+<p>用 W1 真值反射系数正演成无噪声合成道，再用 FISTA 反演恢复，扫 <code>noise_factor</code>（tau = nf·max|Cᵀd|，与插件实现一致）：</p>
+<table>
+<thead><tr><th>noise_factor</th><th>恢复 r 相关</th><th>恢复 r std</th><th>Gini</th><th>非零数</th></tr></thead>
+<tbody>
+<tr><td class="up">0.005</td><td class="up">+0.870</td><td>0.00738</td><td>0.774</td><td>153</td></tr>
+<tr><td>0.010</td><td>+0.841</td><td>0.00721</td><td>0.792</td><td>145</td></tr>
+<tr><td>0.020</td><td>+0.801</td><td>0.00695</td><td>0.822</td><td>112</td></tr>
+<tr><td>0.040</td><td>+0.749</td><td>0.00647</td><td>0.867</td><td>81</td></tr>
+<tr><td>0.060（插件默认）</td><td>+0.723</td><td>0.00594</td><td>0.891</td><td>73</td></tr>
+<tr><td>0.400</td><td>+0.591</td><td>0.00221</td><td>0.984</td><td>12</td></tr>
+</tbody>
+</table>
+<p><b>两个发现</b>：① FISTA 在干净条件下确实能高精度恢复稀疏反射系数（0.87），算法本身没问题；② 插件默认的 <code>noise_factor=0.06</code> 过度稀疏，只恢复到 0.72——最优值在 0.005 附近，**小一个量级**。这解释了历史 FISTA 实验（well=0.563）为何惨淡：默认参数 + 有 bug 的基线双重拖累。</p>
+
+<h2 id="real">④ 真实地震道：提升完全消失</h2>
+<p>换成真实井旁地震道（d = 合成 + 残差），以 P5 低通输出作低频背景，FISTA 反演高频补回，扫 noise_factor。用两种子波都试了：</p>
+<h3>用 ODT 标定提取子波</h3>
+<p>该子波末端有 <b>−64.3 的坏点</b>（<code>tie_corr</code> 仅 0.283），质量差。结果剧烈波动：W1 注入井 −0.15、W4 −0.19、W5 盲井从 −0.20 到 0.50 乱跳。诊断发现离线算子正演 <code>reflect(ai_p4)</code> 与反演报告 syn 的相关≈0——<b>子波算子与反演内部不一致</b>，此组数据不可信。</p>
+<h3>用 Jason 官方子波（干净）</h3>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>P4/BLI</th><th>P5 趋势</th><th>F nf=.002</th><th>F nf=.005</th><th>F nf=.010</th><th>F nf=.020</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>注入</td><td>0.660</td><td class="up">0.869</td><td class="down">−0.208</td><td class="down">−0.178</td><td class="down">−0.113</td><td class="down">−0.088</td></tr>
+<tr><td>W2</td><td>LF内</td><td>0.628</td><td class="up">0.865</td><td>0.600</td><td>0.550</td><td>0.481</td><td>0.457</td></tr>
+<tr><td>W3</td><td>LF内</td><td>0.594</td><td class="up">0.774</td><td>0.476</td><td>0.453</td><td>0.465</td><td>0.458</td></tr>
+<tr><td>W4</td><td>LF内</td><td>0.650</td><td class="up">0.812</td><td>0.509</td><td>0.513</td><td>0.506</td><td>0.455</td></tr>
+<tr><td>W5</td><td><b>盲检</b></td><td>0.643</td><td class="up">0.749</td><td class="down">0.352</td><td class="down">0.093</td><td class="down">−0.143</td><td class="down">−0.061</td></tr>
+</tbody>
+</table>
+<div class="note bad"><b>决定性阴性结果</b>：即使用干净的官方子波，FISTA 补回的高频<b>全部拉低相关</b>——P5 趋势的 0.87/0.75 被打到 0.35 甚至负值。理想往返的 0.87 在真实道上完全消失。这说明<b>问题不在算法</b>，而在真实地震道的高频本身与井真值对不上。</div>
+
+<h2 id="ceiling">⑤ 物理天花板：地震高频里没有井级信息</h2>
+<p>做最后一个判决性测试——直接测"地震道带限（4–40Hz）"与"井真值反射系数带限"的相关，并给 ±120ms 时移余量（给子波相位/时深充分余地）。同时用官方子波把真值反射系数正演成合成道再与地震比：</p>
+<table>
+<thead><tr><th>井</th><th>corr(地震带限, 真值 r 带限)</th><th>corr(真值 r 正演合成, 地震带限)</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>+0.305 @+64ms</td><td class="down">+0.241</td></tr>
+<tr><td>W2</td><td>+0.858 @+118ms（时移撞边界，假象）</td><td class="down">+0.240</td></tr>
+<tr><td>W3</td><td>+0.345 @−66ms</td><td>+0.443</td></tr>
+<tr><td>W4</td><td>+0.477 @+78ms</td><td>+0.362</td></tr>
+<tr><td>W5</td><td>+0.228 @−34ms</td><td>+0.349</td></tr>
+<tr><td><b>均值</b></td><td>0.443</td><td class="down"><b>0.327</b></td></tr>
+</tbody>
+</table>
+<p>关键在右列：即使用<b>真实井 AI</b> 算反射系数、用 <b>Jason 官方子波</b>正演、给 <b>±120ms 时移</b>，合成道与地震带限的相关均值也只有 <b>0.327</b>。W2 左列的 0.858 是时移撞到 +118ms 边界的假象——用官方子波正演后仍只有 0.24，证明那是强同相轴偶然对齐，不是真实的井震高频匹配。</p>
+<div class="note bad"><b>物理天花板 = 0.33</b>：这是"数据能达到的上限"。任何反演算法（BLI / FISTA / Wiener / 稀疏脉冲）都不可能从地震恢复出与井真值吻合的高频——因为地震数据里根本没有这些信息。瓶颈是<b>数据物理</b>（子波估计不准、时深残余、噪声、频带限制），<b>不是算法</b>。</div>
+
+<h2 id="conclusion">⑥ 结论与路线图更新</h2>
+<h3>这轮证明了什么</h3>
+<ul>
+<li><b>先决判据通过</b>：真实反射系数稀疏（top10% 能量 60–82%），L1 假设成立——但这只是必要条件，不是充分条件。</li>
+<li><b>算法本身没问题</b>：理想往返 FISTA 恢复 0.87，且发现默认 noise_factor=0.06 过度稀疏（最优 0.005）。</li>
+<li><b>换算法路线被证伪</b>：真实道上 FISTA 补回的高频全部拉低相关，盲井 0.749→0.35。问题不在算法。</li>
+<li><b>根因锁定为数据物理</b>：物理天花板 0.33——地震高频与井真值高频本质不匹配，任何算法都无法突破。</li>
+</ul>
+
+<h3>为什么 Jason 能做到？——差距的真正所在</h3>
+<p>Jason 的领先<b>不是</b>有一个神奇的反演算法，而是它用一整套工程手段把"井震高频匹配"这件事在数据侧做对了：</p>
+<ul>
+<li><code>TimeAlignedWells</code>：为每口井单独做高精度时深对齐，把残余时移压到 0（自研流程的 −220ms 漂移直到 P4 才修掉）。</li>
+<li><b>井震联合子波估计</b>：从井旁道迭代提取与地震真正匹配的子波（自研的标定子波末端有 −64 坏点、tie_corr 仅 0.283）。</li>
+<li><b>多井交叉标定 + 频带一致性 QC</b>：确保地震带限与井反射系数在标定阶段就对齐，而不是把不匹配的高频硬塞进反演。</li>
+</ul>
+<p>物理天花板 0.33 说明：在当前这批地震数据 + 子波 + 时深条件下，<b>这是数据的极限</b>。Jason 若能做得更好，靠的是在数据采集/处理阶段就保证了更高的井震一致性，或在反演前做了更彻底的井震联合标定——而不是 CSSI 算法本身比 FISTA 强多少。</p>
+
+<h3>补差距路线图更新（诚实版）</h3>
+<table>
+<thead><tr><th>路径</th><th>状态</th><th>已验证结论</th></tr></thead>
+<tbody>
+<tr><td>工程 bug 修复</td><td><span class="tag green">已完成 P4</span></td><td>per-well 时间域 AI，盲井 0.12→0.66，−220ms 归零</td></tr>
+<tr><td>输出去噪</td><td><span class="tag green">已完成 P5</span></td><td>低通 8Hz，盲井 0.65→0.75，已做成开关</td></tr>
+<tr><td>换算法（L1 稀疏）</td><td><span class="tag red">证伪 P7</span></td><td>物理天花板 0.33，算法无法突破数据极限</td></tr>
+<tr><td>井震联合标定强化</td><td><span class="tag amber">真正的下一公里</span></td><td>需重做子波估计 + 逐井时深，把物理天花板抬上去</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>诚实的结论</b>："一步步补差距"走到这里撞到了真实边界。前面 P4/P5 追回的是<b>工程和去噪</b>损失（可补），P7 证明剩下的是<b>数据物理</b>差距（换算法补不了）。要继续往前，方向不是再换反演算法，而是<b>回到井震联合标定</b>——重新估计一个与地震真正匹配的子波、用完整 checkshot 逐井重建时深，把物理天花板从 0.33 抬上去。这需要在数据准备阶段投入，而不是在反演算法上继续调参。</div>
+
+<h3>产物</h3>
+<ul>
+<li>诊断脚本：<code>p7_sparsity_probe.py</code>（稀疏度+理想往返）、<code>p7_real_fista.py</code>（真实道）、<code>p7_op_diag.py</code>（算子一致性）、<code>p7_jason_wav_fista.py</code>（官方子波）、<code>p7_physical_ceiling.py</code>（物理天花板）</li>
+<li>本报告：<code>Amberjack_P7_算法路线证伪_物理天花板.html</code></li>
+</ul>
+
+</main>
+</div>
+</body>
+</html>
