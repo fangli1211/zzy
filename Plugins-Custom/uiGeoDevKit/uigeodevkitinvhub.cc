@@ -81,8 +81,8 @@ void uiGeoDevKitInvHubDlg::buildUI()
     fwidlg_ = new uiGeoDevKitFWIDlg( tabs_ );
     fwidlg_->setWindowFlags( Qt::Widget );
     fwidlg_->setAttribute( Qt::WA_DeleteOnClose, false );
-    tabs_->addTab( fwidlg_, QStringLiteral(
-	"② 全波形反演 FWI（2D声波 / 2D弹性波 / 3D声波）") );
+	tabs_->addTab( fwidlg_, QStringLiteral(
+	"② 全波形反演 FWI（2D/3D 声波·弹性波）") );
 
     root->addWidget( tabs_, 1 );
 

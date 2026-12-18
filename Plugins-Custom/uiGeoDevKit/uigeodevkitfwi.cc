@@ -262,7 +262,7 @@ void uiGeoDevKitFWIDlg::buildUI()
 	"font-size:24px;color:#2f62bb;background:#eaf1fc;border-radius:9px;"
 	"padding:4px 12px;" ) );
     QLabel* title = new QLabel(
-	QStringLiteral("全波形反演 FWI · 2D 声波速度建模") );
+	QStringLiteral("全波形反演 FWI · 多波型速度建模") );
     title->setStyleSheet( QStringLiteral("font-size:18px;font-weight:600;") );
     hdr->addWidget( brand ); hdr->addWidget( title ); hdr->addStretch( 1 );
     QPushButton* envbtn = new QPushButton( QStringLiteral("环境自检") );
