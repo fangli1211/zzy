@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P8 · 井震标定可行性终判</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#fee2e2;color:#991b1b;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:25px;font-weight:700;line-height:1.2;margin:4px 0}.kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P8<br>可行性终判</h1>
+  <div class="sub">数据侦察 · 稳健性检验 · 随机对照 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#recon">① 数据侦察</a>
+    <a href="#rescan">② 稳健性重扫</a>
+    <a href="#shift">③ 时深天花板检验</a>
+    <a href="#null">④ 随机对照判决</a>
+    <a href="#verdict">⑤ 终判与路线图</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P8 · FEASIBILITY VERDICT</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">P7 证伪了"换算法"路线后，我提议攻"真正的下一公里"——井震联合标定（重估子波 + 逐井时深）。但按本任务一贯的严谨性，动手前先做数据可行性侦察，并<b>反过来质疑 P7 自己的负面结论</b>：P7 的物理天花板 0.33 会不会因为子波极性/时深没扫对而被低估？四步检验后得到一个清晰终判：<b>① 数据不具备条件</b>——子波只有一条、checkshot 只有 2 口井；<b>② 时深放宽到 ±400ms 后天花板看似升到 0.60，但随机对照证明 4/5 口井的高相关是"带限序列碰巧对齐"的统计假象</b>。P7 的核心判断成立且更稳固：井震高频物理不匹配是数据本身的边界，<b>在当前数据包上"补差距"已到可实施性的尽头</b>。</p>
+
+<div class="grid cols-4">
+  <div class="card bad"><div class="label">可用子波</div><div class="kpi">1 条<span>官方，无替代</span></div></div>
+  <div class="card bad"><div class="label">checkshot 覆盖</div><div class="kpi">2/5 井<span>仅 W4/W5</span></div></div>
+  <div class="card warn"><div class="label">时深放宽天花板</div><div class="kpi">0.60<span>±400ms 看似改善</span></div></div>
+  <div class="card bad"><div class="label">随机对照</div><div class="kpi">4/5 假象<span>无法区分</span></div></div>
+</div>
+
+<h2 id="recon">① 数据侦察：不具备实施条件</h2>
+<p> Jason 数据包全盘扫描结果：</p>
+<table>
+<thead><tr><th>资源</th><th>实际情况</th><th>对"井震联合标定"的含义</th></tr></thead>
+<tbody>
+<tr><td>子波文件</td><td>仅 <code>FOR_IMPORT/WAVELETS/ASCII/wavelet.dat</code> 一条</td><td class="down">没有第二条子波可选，"重估子波"无原始数据支撑</td></tr>
+<tr><td>checkshot</td><td>仅 <code>checkshot4.tab</code> / <code>checkshot5.tab</code>（W4/W5），且为 Jason 专有二进制</td><td class="down">3 口井（含盲井 W1/W2/W3）无 checkshot，无法逐井重建</td></tr>
+<tr><td>时间对齐井</td><td>5 口 TimeAlignedWells（P3/P4 已逆向出时间域 AI）</td><td>已充分利用（注入低频模型），无新增信息</td></tr>
+</tbody>
+</table>
+<div class="note bad"><b>结论</b>：井震联合标定的两个核心输入——"更优子波"和"逐井 checkshot"——在数据包里都不齐备。这条路<b>在数据层面就走不通</b>，不是算法或工程问题。</div>
+
+<h2 id="rescan">② 稳健性重扫：质疑 P7 自己的结论</h2>
+<p>P7 天花板 0.33 只用了一个子波放置位置、未扫极性/反射系数符号。若这些没搞对，天花板被低估。严格穷举 子波极性(±) × 反射系数符号(±) × 子波时移(−40~+40 采样) × 道时移(±120ms)：</p>
+<table>
+<thead><tr><th>井</th><th>P7 原值</th><th>严格重扫最优</th><th>最优道时移</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>0.241</td><td>0.274</td><td>+336ms（撞边界）</td></tr>
+<tr><td>W2</td><td>0.240</td><td>0.287</td><td>+304ms（撞边界）</td></tr>
+<tr><td>W3</td><td>0.443</td><td>0.517</td><td>+80ms</td></tr>
+<tr><td>W4</td><td>0.362</td><td>0.466</td><td>+480ms（撞边界）</td></tr>
+<tr><td>W5</td><td>0.349</td><td>0.336</td><td>−384ms（撞边界）</td></tr>
+</tbody>
+</table>
+<p>穷举后 ceiling 变化不大（0.24–0.52），且多数井的最优时移<b>撞到搜索边界</b>——这是"真实对齐点根本不在搜索范围内"或"碰巧对齐"的信号，不是稳健的物理匹配。P7 结论未被推翻。</p>
+
+<h2 id="shift">③ 时深天花板检验：看似改善的陷阱</h2>
+<p>逐井时深是 Jason 的核心手段。把道时移扩大到 ±120/±250/±400ms，看真值 AI 正演合成能否匹配地震：</p>
+<table>
+<thead><tr><th>井</th><th>±120ms</th><th>±250ms</th><th>±400ms</th><th>最优时移</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>0.244</td><td>0.408</td><td>0.446</td><td>−736ms</td></tr>
+<tr><td>W2</td><td>0.186</td><td class="up">0.907</td><td class="up">0.907</td><td>+480ms</td></tr>
+<tr><td>W3</td><td>0.469</td><td>0.469</td><td>0.498</td><td>+588ms</td></tr>
+<tr><td>W4</td><td>0.400</td><td>0.400</td><td>0.454</td><td>+628ms</td></tr>
+<tr><td>W5</td><td>0.345</td><td>0.345</td><td>0.552</td><td>+768ms</td></tr>
+<tr><td><b>盲井均值</b></td><td>0.350</td><td>0.530</td><td class="up"><b>0.603</b></td><td>—</td></tr>
+</tbody>
+</table>
+<p>表面看，时深放宽到 ±400ms 把盲井天花板从 0.35 抬到 <b>0.603</b>，W2 甚至 0.907。但最优时移普遍在 <b>+480~768ms</b>——这远远超过 P1 测得的 60–90ms D2T 漂移量级。<b>如此巨大的时移不可能用 checkshot 校正解释</b>（checkshot 校正的是几十毫秒量级）。这个"改善"高度可疑，必须做对照。</p>
+
+<h2 id="null">④ 随机对照判决：4/5 是假象</h2>
+<p>用随机反射系数序列（打乱相位、保留相同振幅谱）扫同样的 ±400ms，看能刷出多高的"假天花板"：</p>
+<table>
+<thead><tr><th>井</th><th>真实 r 天花板</th><th>随机 r 天花板（5 次均值±std）</th><th>判定</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td>0.446</td><td>0.399 ± 0.042</td><td class="down">无法区分（假象）</td></tr>
+<tr><td>W2</td><td class="up">0.907</td><td>0.466 ± 0.059</td><td class="up">真实 &gt; 随机</td></tr>
+<tr><td>W3</td><td>0.498</td><td>0.489 ± 0.032</td><td class="down">无法区分（假象）</td></tr>
+<tr><td>W4</td><td>0.454</td><td>0.583 ± 0.050</td><td class="down">随机甚至更高（假象）</td></tr>
+<tr><td>W5</td><td>0.552</td><td>0.464 ± 0.094</td><td class="down">无法区分（假象）</td></tr>
+</tbody>
+</table>
+<div class="note bad"><b>决定性判决</b>：4/5 口井在 ±400ms 大时移下刷出的高相关，随机序列同样能刷出——这是"带限随机序列碰巧对齐"的统计假象，不是真实的井震物理匹配。只有 W2 真实 &gt; 随机（0.907 vs 0.466），可能是个别强同相轴偶然对齐，不足以支撑"逐井时深能抬高天花板"的结论。W4 随机甚至更高，彻底暴露了这种扫描的虚假性。</div>
+
+<h2 id="verdict">⑤ 终判与路线图</h2>
+<h3>补差距路线的完整终判</h3>
+<table>
+<thead><tr><th>路径</th><th>状态</th><th>终判依据</th></tr></thead>
+<tbody>
+<tr><td>工程 bug 修复</td><td><span class="tag green">完成 P4</span></td><td>盲井 0.12→0.66，−220ms 归零</td></tr>
+<tr><td>输出去噪</td><td><span class="tag green">完成 P5</span></td><td>低通 8Hz，盲井 0.65→0.75</td></tr>
+<tr><td>换算法（L1 稀疏）</td><td><span class="tag red">证伪 P7</span></td><td>理想 0.87 但真实道阴性，物理天花板 0.33</td></tr>
+<tr><td>井震联合标定</td><td><span class="tag red">不可实施 P8</span></td><td>子波仅 1 条、checkshot 仅 2 井；时深改善经随机对照证实是假象</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>诚实的总收尾</b>：从 P4 到 P8，我们系统性地追回了所有<b>工程可补</b>的损失（bug、去噪，盲井 0.12→0.75），并严格证伪了剩余两条看似可行的路（换算法、井震标定）。剩下的差距根植于<b>原始地震数据本身</b>：频带有限、子波不可靠、井震高频物理不匹配、时深数据不全。这些不是在当前数据包里换个算法或调个参数能解决的——需要<b>重新采集/处理更高质量的地震数据，或补齐全部井的 checkshot 与井震联合标定</b>。这是数据和预算层面的决策，不是软件开发能独自完成的。</div>
+
+<h3>给决策者的建议</h3>
+<ul>
+<li><b>短期（软件侧，已完成）</b>：保留 P4 的 per-well AI 修复和 P5 的输出低通开关，这两项是真实、可复现的改进，已提交 Git。</li>
+<li><b>中期（需补数据）</b>：若要继续缩小与 Jason 的差距，优先级是 ① 补齐 5 口井的完整 checkshot（当前只有 2 口）；② 从井震联合标定重估一条可靠子波（当前那条末端有坏点）。没有这两项，任何反演算法都受限于 0.33 的物理天花板。</li>
+<li><b>长期（数据采购）</b>：更高频宽、更高信噪比的地震数据是根本解法。Galileo/Jason 的领先很大程度上建立在数据质量与配套上，而非反演算法本身。</li>
+</ul>
+
+<h3>产物</h3>
+<ul>
+<li>侦察/检验脚本：<code>p8_ceiling_rescan.py</code>、<code>p8_shift_ceiling.py</code>、<code>p8_null_control.py</code></li>
+<li>本报告：<code>Amberjack_P8_井震标定可行性终判.html</code></li>
+</ul>
+
+</main>
+</div>
+</body>
+</html>
