@@ -214,6 +214,9 @@ void GeoDevFWIBridge::setPythonExe( const char* p )
 void GeoDevFWIBridge::setScriptDir( const char* p )
 { scriptdir_ = p && *p ? p : ""; }
 
+void GeoDevFWIBridge::setScriptName( const char* p )
+{ scriptname_ = p && *p ? p : "fwi_demo.py"; }
+
 void GeoDevFWIBridge::setWrapper( const char* p )
 { wrapper_ = p && *p ? p : ""; }
 
@@ -419,8 +422,8 @@ bool GeoDevFWIBridge::runPython( int niter, BufferString& report,
     if ( !QFileInfo(py).isFile() )
     { setErr(err,QStringLiteral("未找到 Python 解释器：%1").arg(py));
       return false; }
-    const QString script = fromLocal( scriptdir_.buf() ) +
-			   QStringLiteral("/fwi_demo.py");
+    const QString script = fromLocal( scriptdir_.buf() ) + QStringLiteral("/") +
+			   QString::fromLocal8Bit( scriptname_.buf() );
     if ( !QFileInfo(script).isFile() )
     { setErr(err,QStringLiteral("FWI 脚本缺失：%1").arg(script));
       return false; }
@@ -430,12 +433,16 @@ bool GeoDevFWIBridge::runPython( int niter, BufferString& report,
     const QByteArray a2 = dir.toLocal8Bit();
     const QByteArray a4 = QByteArray::number( niter );
     const QByteArray modelenv = qgetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
+    // The 3D acoustic script uses its own synthetic model and has no
+    // --model-npz entry point; 2D acoustic and 2D elastic both accept it.
+    const bool is3d = fromLocal(scriptname_.buf())==
+		      QStringLiteral("fwi_acoustic3d.py");
     const char* args[7];
     int nargs = 0;
     args[nargs++] = a0.constData();
     args[nargs++] = "--outdir";  args[nargs++] = a2.constData();
     args[nargs++] = "--niter";   args[nargs++] = a4.constData();
-    if ( !modelenv.isEmpty() )
+    if ( !modelenv.isEmpty() && !is3d )
     {
 	args[nargs++] = "--model-npz";
 	args[nargs++] = modelenv.constData();

@@ -48,6 +48,7 @@ set( OD_MODULE_SOURCES
     uigeodevkitfwi.cc
     geodevkitinv.cc
     uigeodevkitinv.cc
+    uigeodevkitinvhub.cc
     geodevkitradar.cc
     geodevkitradarsurvey.cc
     uigeodevkitradar.cc
@@ -89,6 +90,7 @@ set( OD_MODULE_INCFILES
     uigeodevkitfwi.h
     geodevkitinv.h
     uigeodevkitinv.h
+    uigeodevkitinvhub.h
     geodevkitradar.h
     geodevkitradarsurvey.h
     uigeodevkitradar.h

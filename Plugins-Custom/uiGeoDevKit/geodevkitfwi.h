@@ -63,12 +63,16 @@ public:
 
     void		setPythonExe( const char* );
     void		setScriptDir( const char* );
+    /*! Python script to run: fwi_demo.py (2D acoustic, default),
+        fwi_elastic2d.py (2D elastic Vp/Vs) or fwi_acoustic3d.py (3D). */
+    void		setScriptName( const char* );
     void		setWrapper( const char* );
     void		setMadWorkDir( const char* );
     void		setOutputDir( const char* );
 
     const char*		pythonExe() const	{ return pyexe_.buf(); }
     const char*		scriptDir() const	{ return scriptdir_.buf(); }
+    const char*		scriptName() const	{ return scriptname_.buf(); }
     const char*		wrapper() const	{ return wrapper_.buf(); }
     const char*		madWorkDir() const	{ return madworkdir_.buf(); }
     const char*		outputDir() const	{ return outdir_.buf(); }
@@ -112,6 +116,7 @@ private:
     Backend		backend_	= Python;
     BufferString	pyexe_;
     BufferString	scriptdir_;
+    BufferString	scriptname_	= "fwi_demo.py";
     BufferString	wrapper_;
     BufferString	madworkdir_;
     BufferString	outdir_;

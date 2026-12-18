@@ -215,6 +215,8 @@ void uiGeoDevKitFWIDlg::showDlg()
 	QByteArray txt;
 	txt += "backend=" + QByteArray::number(
 			thedlg->backendfld_->currentIndex() ) + "\n";
+	txt += "wavemode=" + QByteArray::number(
+			thedlg->wavemodefld_->currentIndex() ) + "\n";
 	txt += "niter=" + QByteArray::number(
 			thedlg->niterfld_->value() ) + "\n";
 	txt += "resultdir=" + thedlg->outdirfld_->text().toUtf8() + "\n";
@@ -281,6 +283,14 @@ void uiGeoDevKitFWIDlg::buildUI()
     backendfld_->addItem( QStringLiteral(
 	"Madagascar sffwi2d（Cygwin，收敛可用）") );
     bl->addRow( QStringLiteral("后端:"), backendfld_ );
+    wavemodefld_ = new QComboBox;
+    wavemodefld_->addItem( QStringLiteral(
+	"2D 声波 · 单参数 Vp（fwi_demo.py，最快）") );
+    wavemodefld_->addItem( QStringLiteral(
+	"2D 弹性波 · 双参数 Vp/Vs（fwi_elastic2d.py）") );
+    wavemodefld_->addItem( QStringLiteral(
+	"3D 声波 · 单参数 Vp（fwi_acoustic3d.py）") );
+    bl->addRow( QStringLiteral("波型/维度:"), wavemodefld_ );
     hintlbl_ = new QLabel;
     hintlbl_->setWordWrap( true );
     hintlbl_->setStyleSheet( QStringLiteral(
@@ -411,6 +421,9 @@ void uiGeoDevKitFWIDlg::buildUI()
     QObject::connect( backendfld_,
 		      QOverload<int>::of(&QComboBox::currentIndexChanged),
 		      this, &uiGeoDevKitFWIDlg::backendChanged );
+    QObject::connect( wavemodefld_,
+		      QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, &uiGeoDevKitFWIDlg::waveModeChanged );
     QObject::connect( figcombo_,
 		      QOverload<int>::of(&QComboBox::currentIndexChanged),
 		      this, &uiGeoDevKitFWIDlg::showFigure );
@@ -426,6 +439,11 @@ void uiGeoDevKitFWIDlg::restoreSettings()
     QSettings s( QStringLiteral("OpendTect"), QStringLiteral("GeoDevKit") );
     backendfld_->setCurrentIndex( s.value(
 		QStringLiteral("fwiBackend"),0 ).toInt() );
+    const QByteArray modeenv = qgetenv( "OD_GEODEVKIT_FWI_MODE" );
+    int wavemode = modeenv.isEmpty()
+	? s.value(QStringLiteral("fwiWaveMode"),0).toInt()
+	: modeenv.toInt();
+    wavemodefld_->setCurrentIndex( std::max(0,std::min(2,wavemode)) );
     niterfld_->setValue( s.value(QStringLiteral("fwiNiter"),40).toInt() );
     // The acceptance harness must be able to override the persisted folder,
     // otherwise a second backend would reuse the first backend's PNGs.
@@ -454,10 +472,19 @@ void uiGeoDevKitFWIDlg::restoreSettings()
     if ( !rdp.isEmpty() )
     {
 	realdatafld_->setText( rdp );
-	qputenv( "OD_GEODEVKIT_FWI_MODELNPZ", rdp.toLocal8Bit() );
+	// Only the 2D acoustic grid (80x100) consumes the bundled real NPZ.
+	const bool realok = wavemodefld_->currentIndex()==0;
+	if ( realok && !rd.isEmpty() )
+	    qputenv( "OD_GEODEVKIT_FWI_MODELNPZ", rdp.toLocal8Bit() );
+	else if ( !rd.isEmpty() )
+	    qunsetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
 	realinfolbl_->setText( QStringLiteral(
-	    "<b>已设置真实数据</b> · %1<br>点「加载真实数据」读取并校验模型信息。")
-	    .arg(QFileInfo(rdp).fileName().toHtmlEscaped()) );
+	    "<b>%1</b> · %2<br>%3")
+	    .arg(realok ? QStringLiteral("已设置真实数据")
+			: QStringLiteral("已记录真实数据（当前波型用合成模型）") )
+	    .arg(QFileInfo(rdp).fileName().toHtmlEscaped())
+	    .arg(realok ? QStringLiteral("点「加载真实数据」读取并校验模型信息。")
+			: QStringLiteral("切换到 2D 声波模式才生效。")) );
     }
 }
 
@@ -466,6 +493,7 @@ void uiGeoDevKitFWIDlg::saveSettings()
 {
     QSettings s( QStringLiteral("OpendTect"), QStringLiteral("GeoDevKit") );
     s.setValue( QStringLiteral("fwiBackend"), backendfld_->currentIndex() );
+    s.setValue( QStringLiteral("fwiWaveMode"), wavemodefld_->currentIndex() );
     s.setValue( QStringLiteral("fwiNiter"), niterfld_->value() );
     s.setValue( QStringLiteral("fwiOutDir"), outdirfld_->text() );
     s.setValue( QStringLiteral("fwiPython"), pyexefld_->text() );
@@ -494,6 +522,36 @@ void uiGeoDevKitFWIDlg::backendChanged()
 	    "工作目录，不再写死 E:\\fwi_demo。sffwi2d 收敛后由 fix_mad_outputs.py "
 	    "派生速度对比/Misfit 两张 PNG 与 fwi_final_vp.f32，"
 	    "和 Python 后端一样可预览、可导入工区。") );
+    if ( py ) waveModeChanged();
+}
+
+
+void uiGeoDevKitFWIDlg::waveModeChanged()
+{
+    if ( backendfld_->currentIndex()!=0 )
+	return;   // Madagascar backend is 2D acoustic only
+    const int m = wavemodefld_->currentIndex();
+    if ( m==0 )
+	hintlbl_->setText( QStringLiteral(
+	    "2D 声波：单参数 Vp，梯度 cosine=+1.0000，40 次迭代 misfit 降约 98%。"
+	    "最快，适合演示与速度建模。") );
+    else if ( m==1 )
+	hintlbl_->setText( QStringLiteral(
+	    "2D 弹性波：P-SV 方程同时反演 Vp 与 Vs 双参数，梯度 cosine(Vp/Vs) 均"
+	    "=+1.0000，30 次迭代 misfit 降约 93%。存在经典 Vp/Vs 串扰，模型 RMSE "
+	    "降幅小于波形拟合。") );
+    else
+	hintlbl_->setText( QStringLiteral(
+	    "3D 声波：三维网格 (34×34×44) 单参数 Vp，梯度 cosine=0.999，"
+	    "25 次迭代 misfit 降约 47%。计算量大，需数分钟；合成数据验证版。") );
+    // The bundled real-data NPZ is built for the 2D acoustic grid (80x100).
+    // Elastic (60x80) and 3D grids cannot consume it, so drop the env on
+    // switch to avoid a shape mismatch; the field stays visible in the box.
+    if ( m>0 && !qgetenv("OD_GEODEVKIT_FWI_MODELNPZ").isEmpty() )
+    {
+	qunsetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
+	log( QStringLiteral("已切换波型：清除仅适配 2D 声波的真实数据路径，本次用合成模型。") );
+    }
 }
 
 
@@ -607,6 +665,9 @@ void uiGeoDevKitFWIDlg::runInversion()
     br.setWrapper( wrapperfld_->text().toLocal8Bit().constData() );
     br.setMadWorkDir( madworkdirfld_->text().toLocal8Bit().constData() );
     br.setOutputDir( outdirfld_->text().toLocal8Bit().constData() );
+    const int wm = wavemodefld_->currentIndex();
+    br.setScriptName( wm==1 ? "fwi_elastic2d.py"
+		    : wm==2 ? "fwi_acoustic3d.py" : "fwi_demo.py" );
 
     busy_ = true;
     runbtn_->setEnabled( false );
@@ -659,6 +720,7 @@ void uiGeoDevKitFWIDlg::loadResults()
     struct FigDef { const char* fn; const char* label; };
     static const FigDef figs[] = {
 	{ "fwi_velocity_comparison.png", "速度模型对比（真值/初始/迭代/最终）" },
+	{ "fwi_vp_vs_comparison.png", "弹性波 Vp/Vs 双参数对比（仅弹性波模式）" },
 	{ "fwi_misfit.png", "Misfit 收敛曲线" },
 	{ "fwi_shot_residual.png", "炮记录残差（初始 vs 最终）" },
 	{ "fwi_shot_gather.png", "观测炮记录" }

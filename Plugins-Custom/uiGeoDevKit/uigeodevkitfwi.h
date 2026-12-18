@@ -46,6 +46,7 @@ private:
     void		restoreSettings();
     void		saveSettings();
     void		backendChanged();
+    void		waveModeChanged();
     void		pickOutputDir();
     void		pickRealData();
     void		loadRealData();
@@ -56,6 +57,7 @@ private:
     void		importToSurvey();
 
     QComboBox*		backendfld_	= nullptr;
+    QComboBox*		wavemodefld_	= nullptr;
     QSpinBox*		niterfld_	= nullptr;
     QLineEdit*		outdirfld_	= nullptr;
     QLineEdit*		pyexefld_	= nullptr;

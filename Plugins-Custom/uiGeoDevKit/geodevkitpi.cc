@@ -48,6 +48,7 @@ ________________________________________________________________________
 #include "uigeodevkitlelmodel3d.h"
 #include "uigeodevkitfwi.h"
 #include "uigeodevkitinv.h"
+#include "uigeodevkitinvhub.h"
 #include "geodevkitinv.h"
 
 #include "callback.h"
@@ -124,6 +125,7 @@ private:
     void		showVelModel3DDlg(CallBacker*);
     void		showFWIDlg(CallBacker*);
     void		showInvDlg(CallBacker*);
+    void		showInvHubDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
     // 主窗口内标签页视窗（原生 3D 视窗 + Qt 原生标签栏）
@@ -159,6 +161,9 @@ void uiGeoDevKitMgr::dTectMenuChanged()
     mnu->insertAction( new uiAction(
 		tr("3D Velocity Model Painter..."),
 		mCB(this,uiGeoDevKitMgr,showVelModel3DDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("统一反演工作台（叠后属性 + FWI 速度，一个入口）..."),
+		mCB(this,uiGeoDevKitMgr,showInvHubDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Full Waveform Inversion (FWI)..."),
 		mCB(this,uiGeoDevKitMgr,showFWIDlg) ) );
@@ -402,6 +407,14 @@ void uiGeoDevKitMgr::showVelModel3DDlg( CallBacker* )
 }
 
 
+void uiGeoDevKitMgr::showInvHubDlg( CallBacker* )
+{
+    // 统一反演工作台：叠后属性反演 + 全波形速度反演，两个页签复用
+    // 既有对话框，功能零改动；一个入口覆盖两条技术路线。
+    uiGeoDevKitInvHubDlg::showDlg();
+}
+
+
 void uiGeoDevKitMgr::showFWIDlg( CallBacker* )
 {
     // 全波形反演：Python/numpy 或 Madagascar sffwi2d 外部进程 +
@@ -489,6 +502,12 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( qgetenv("OD_GEODEVKIT_VELMODEL3D")=="1" )
 	QTimer::singleShot( 2700, [](){
 	    uiGeoDevKitVelModel3DDlg::showDlg(); } );
+
+    // 统一反演工作台：OD_GEODEVKIT_INVHUB=1 时启动后自动弹出。
+    // (OD_GEODEVKIT_INVHUB=<tab> 由对话框内解释为默认页签 0/1)
+    if ( qgetenv("OD_GEODEVKIT_INVHUB")=="1" )
+	QTimer::singleShot( 2600, [](){
+	    uiGeoDevKitInvHubDlg::showDlg(); } );
 
     // 全波形反演向导：OD_GEODEVKIT_FWI=1 时启动后自动弹出。
     if ( qgetenv("OD_GEODEVKIT_FWI")=="1" )
