@@ -290,6 +290,8 @@ void uiGeoDevKitFWIDlg::buildUI()
 	"2D 弹性波 · 双参数 Vp/Vs（fwi_elastic2d.py）") );
     wavemodefld_->addItem( QStringLiteral(
 	"3D 声波 · 单参数 Vp（fwi_acoustic3d.py）") );
+    wavemodefld_->addItem( QStringLiteral(
+	"3D 弹性波 · 双参数 Vp/Vs（fwi_elastic3d.py）") );
     bl->addRow( QStringLiteral("波型/维度:"), wavemodefld_ );
     hintlbl_ = new QLabel;
     hintlbl_->setWordWrap( true );
@@ -443,7 +445,7 @@ void uiGeoDevKitFWIDlg::restoreSettings()
     int wavemode = modeenv.isEmpty()
 	? s.value(QStringLiteral("fwiWaveMode"),0).toInt()
 	: modeenv.toInt();
-    wavemodefld_->setCurrentIndex( std::max(0,std::min(2,wavemode)) );
+    wavemodefld_->setCurrentIndex( std::max(0,std::min(3,wavemode)) );
     niterfld_->setValue( s.value(QStringLiteral("fwiNiter"),40).toInt() );
     // The acceptance harness must be able to override the persisted folder,
     // otherwise a second backend would reuse the first backend's PNGs.
@@ -540,10 +542,15 @@ void uiGeoDevKitFWIDlg::waveModeChanged()
 	    "2D 弹性波：P-SV 方程同时反演 Vp 与 Vs 双参数，梯度 cosine(Vp/Vs) 均"
 	    "=+1.0000，30 次迭代 misfit 降约 93%。存在经典 Vp/Vs 串扰，模型 RMSE "
 	    "降幅小于波形拟合。") );
-    else
+    else if ( m==2 )
 	hintlbl_->setText( QStringLiteral(
 	    "3D 声波：三维网格 (34×34×44) 单参数 Vp，梯度 cosine=0.999，"
 	    "25 次迭代 misfit 降约 47%。计算量大，需数分钟；合成数据验证版。") );
+    else
+	hintlbl_->setText( QStringLiteral(
+	    "3D 弹性波：三维网格 (26×26×32) 三分量记录，同时反演 Vp/Vs 双参数，"
+	    "含 P/SV/SH 波与经典 Vp/Vs 串扰。梯度 cosine(Vp/Vs)=+1.0000；"
+	    "合成数据验证版，需数分钟。") );
     // The bundled real-data NPZ is built for the 2D acoustic grid (80x100).
     // Elastic (60x80) and 3D grids cannot consume it, so drop the env on
     // switch to avoid a shape mismatch; the field stays visible in the box.
@@ -667,7 +674,8 @@ void uiGeoDevKitFWIDlg::runInversion()
     br.setOutputDir( outdirfld_->text().toLocal8Bit().constData() );
     const int wm = wavemodefld_->currentIndex();
     br.setScriptName( wm==1 ? "fwi_elastic2d.py"
-		    : wm==2 ? "fwi_acoustic3d.py" : "fwi_demo.py" );
+		    : wm==2 ? "fwi_acoustic3d.py"
+		    : wm==3 ? "fwi_elastic3d.py" : "fwi_demo.py" );
 
     busy_ = true;
     runbtn_->setEnabled( false );

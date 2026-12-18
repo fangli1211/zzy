@@ -433,10 +433,11 @@ bool GeoDevFWIBridge::runPython( int niter, BufferString& report,
     const QByteArray a2 = dir.toLocal8Bit();
     const QByteArray a4 = QByteArray::number( niter );
     const QByteArray modelenv = qgetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
-    // The 3D acoustic script uses its own synthetic model and has no
+    // Both 3D scripts use their own synthetic models and have no
     // --model-npz entry point; 2D acoustic and 2D elastic both accept it.
-    const bool is3d = fromLocal(scriptname_.buf())==
-		      QStringLiteral("fwi_acoustic3d.py");
+    const QString scrname = fromLocal( scriptname_.buf() );
+    const bool is3d = scrname==QStringLiteral("fwi_acoustic3d.py") ||
+		      scrname==QStringLiteral("fwi_elastic3d.py");
     const char* args[7];
     int nargs = 0;
     args[nargs++] = a0.constData();
