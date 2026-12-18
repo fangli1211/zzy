@@ -429,11 +429,20 @@ bool GeoDevFWIBridge::runPython( int niter, BufferString& report,
     const QByteArray a0 = script.toLocal8Bit();
     const QByteArray a2 = dir.toLocal8Bit();
     const QByteArray a4 = QByteArray::number( niter );
-    const char* args[] = { a0.constData(), "--outdir", a2.constData(),
-			   "--niter", a4.constData() };
+    const QByteArray modelenv = qgetenv( "OD_GEODEVKIT_FWI_MODELNPZ" );
+    const char* args[7];
+    int nargs = 0;
+    args[nargs++] = a0.constData();
+    args[nargs++] = "--outdir";  args[nargs++] = a2.constData();
+    args[nargs++] = "--niter";   args[nargs++] = a4.constData();
+    if ( !modelenv.isEmpty() )
+    {
+	args[nargs++] = "--model-npz";
+	args[nargs++] = modelenv.constData();
+    }
     BufferString log;
     // 40 iterations take ~60 s on this machine; allow 15 min for slower CPUs.
-    const bool ok = exec( py.toLocal8Bit().constData(), args,5,log,
+    const bool ok = exec( py.toLocal8Bit().constData(), args,nargs,log,
 			  900000, prog );
     if ( !ok )
     {
@@ -743,8 +752,11 @@ bool GeoDevFWIBridge::importToSurvey( const char* outdir,
     f.close();
 
     BufferString bserrmsg;
+    QByteArray nameenv = qgetenv( "OD_GEODEVKIT_FWI_NAME" );
+    const QByteArray volumename = nameenv.isEmpty()
+	? QByteArray("FWI_Vp_Depth") : nameenv;
     PtrMan<IOObj> ioobj( createFWIVolumeObj(
-	"FWI_Vp_Depth", bserrmsg ) );
+	volumename.constData(), bserrmsg ) );
     if ( !ioobj )
     { err = bserrmsg; return false; }
 

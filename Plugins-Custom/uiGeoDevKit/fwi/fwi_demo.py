@@ -202,7 +202,7 @@ def verify_gradient():
 
 # ---------------- inversion ----------------
 def main(argv=None):
-    global OUT, NITER
+    global OUT, NITER, v_true, v_init, wlt
     import argparse
     ap = argparse.ArgumentParser(
         description='2D acoustic full waveform inversion (GeoDevKit backend)')
@@ -212,15 +212,35 @@ def main(argv=None):
                     help='number of inversion iterations')
     ap.add_argument('--no-gradcheck', action='store_true',
                     help='skip the finite-difference gradient self-check')
+    ap.add_argument('--model-npz', default='',
+                    help='optional real-data NPZ with v_true/v_init/wlt arrays')
     args = ap.parse_args(argv)
     OUT = Path(args.outdir)
     OUT.mkdir(parents=True, exist_ok=True)
     NITER = max(1, args.niter)
+    data_source = 'synthetic (two-layer + Gaussian anomaly)'
+    if args.model_npz:
+        d = np.load(args.model_npz)
+        for key in ('v_true', 'v_init'):
+            a = np.asarray(d[key], np.float32)
+            if a.shape != (nz, nx):
+                raise ValueError('%s has shape %s, expected %s'
+                                 % (key, a.shape, (nz, nx)))
+        if 'wlt' in d:
+            wl = np.asarray(d['wlt'], np.float32).ravel()
+            if wl.size != nt:
+                raise ValueError('wlt has %d samples, expected %d' % (wl.size, nt))
+        v_true = np.asarray(d['v_true'], np.float32)
+        v_init = np.asarray(d['v_init'], np.float32)
+        if 'wlt' in d:
+            wlt = np.asarray(d['wlt'], np.float32).ravel()
+        data_source = 'real survey data: %s' % args.model_npz
 
     print('== 2D acoustic FWI demo ==', flush=True)
     print('  backend = Python / numpy adjoint-state', flush=True)
     print('  outdir  = %s' % OUT, flush=True)
     print('  niter   = %d' % NITER, flush=True)
+    print('  data    = %s' % data_source, flush=True)
     print('Generating observed data from TRUE model ...', flush=True)
     obs = forward(v_true)
     amax = float(np.max(np.abs(obs)))
@@ -290,7 +310,8 @@ def main(argv=None):
     i_a = min(10, len(snaps) - 1)
     i_b = min(20, len(snaps) - 1)
     models = [v_true, v_init, snaps[i_a], snaps[i_b], snaps[-1]]
-    titles = ['True model', 'Initial model', 'FWI iter %d' % i_a,
+    true_label = 'F3 real Vint' if args.model_npz else 'True model'
+    titles = [true_label, 'Initial model', 'FWI iter %d' % i_a,
               'FWI iter %d' % i_b, 'FWI iter %d (final)' % (len(snaps) - 1)]
     fig, axes = plt.subplots(2, 3, figsize=(15, 8))
     for ax, mdl, ttl in zip(axes.flat[:5], models, titles):
@@ -357,6 +378,7 @@ def main(argv=None):
         OUT / 'fwi_final_vp.f32')
     with open(OUT / 'fwi_summary.txt', 'w', encoding='utf-8') as fh:
         fh.write('backend = Python / numpy adjoint-state\n')
+        fh.write('data source = %s\n' % data_source)
         fh.write('iterations accepted = %d\n' % (len(mvals) - 1))
         fh.write('initial misfit = %.6e\n' % m0)
         fh.write('final misfit   = %.6e\n' % mvals[-1])
