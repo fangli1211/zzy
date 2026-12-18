@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Alba_ava 反演成果评估 · Jason RockTrace vs OpendTect GeoDevKit</title>
+<style>
+  :root{
+    --bg:#f4f6fa; --panel:#ffffff; --panel2:#eef2f8; --line:#d7e0ec;
+    --txt:#1e2a3a; --sub:#5a6b82; --accent:#0e7490; --accent2:#b45309;
+    --green:#15803d; --red:#b91c1c; --blue:#1d4ed8; --purple:#6d28d9;
+    --shadow:0 1px 3px rgba(20,40,80,.06),0 4px 16px rgba(20,40,80,.05);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--txt);font-family:"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.7;font-size:15px}
+  a{color:var(--accent);text-decoration:none}
+  code{font-family:"Cascadia Code","Consolas",monospace;font-size:.88em;background:#e8eef6;color:#0e7490;padding:1px 6px;border-radius:4px;word-break:break-all}
+  .layout{display:flex;max-width:1520px;margin:0 auto}
+  .sidebar{width:250px;flex:0 0 250px;position:sticky;top:0;height:100vh;overflow-y:auto;background:#eaf0f8;border-right:1px solid var(--line);padding:26px 0 40px}
+  .sidebar .brand{padding:0 20px 16px;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .sidebar .brand .t{font-size:16px;font-weight:700;color:var(--accent)}
+  .sidebar .brand .s{font-size:12px;color:var(--sub);margin-top:4px}
+  .sidebar nav a{display:block;padding:7px 20px;color:var(--sub);font-size:13.5px;border-left:3px solid transparent;transition:.15s}
+  .sidebar nav a:hover{color:var(--txt);background:#dfe8f4}
+  .sidebar nav a.active{color:var(--accent);border-left-color:var(--accent);background:#dfe8f4;font-weight:600}
+  .sidebar nav .grp{font-size:11px;letter-spacing:1px;color:#7a8ca3;text-transform:uppercase;padding:16px 20px 4px}
+  .main{flex:1;min-width:0;padding:0 42px 80px}
+  header{padding:44px 0 28px;border-bottom:1px solid var(--line);margin-bottom:8px}
+  header h1{font-size:30px;font-weight:700;line-height:1.35}
+  header h1 span{color:var(--accent)}
+  header p{color:var(--sub);margin-top:12px;font-size:15px;max-width:960px}
+  .badge{display:inline-block;background:#dbeafe;color:var(--blue);border:1px solid #bfdbfe;border-radius:20px;padding:3px 14px;font-size:12px;margin-right:8px;margin-top:16px}
+  .badge.g{background:#dcfce7;color:var(--green);border-color:#bbf7d0}
+  .badge.o{background:#fef3c7;color:var(--accent2);border-color:#fde68a}
+  h2{font-size:22px;margin:42px 0 16px;padding-left:14px;border-left:4px solid var(--accent);scroll-margin-top:20px}
+  h3{font-size:17px;margin:24px 0 10px;color:var(--accent2)}
+  h4{font-size:15px;margin:16px 0 7px;color:var(--purple)}
+  p{margin:9px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;margin:16px 0;box-shadow:var(--shadow)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:13px}
+  @media(max-width:1100px){.grid2,.grid3,.grid4{grid-template-columns:1fr}}
+  @media(max-width:820px){.sidebar{display:none}.main{padding:0 18px 60px}header h1{font-size:24px}}
+  .tbl-wrap{overflow-x:auto}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
+  th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--accent);font-weight:600}
+  td.dim,.dim{color:var(--sub)}
+  tr:nth-child(even) td{background:#f7f9fc}
+  ul,ol{margin:9px 0 9px 22px}li{margin:5px 0}
+  .ok{color:var(--green);font-weight:600}.warn{color:var(--accent2);font-weight:600}.no{color:var(--red);font-weight:600}
+  .tag{display:inline-block;padding:2px 9px;border-radius:6px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .tag.b{background:#dbeafe;color:var(--blue);border:1px solid #bfdbfe}
+  .tag.o{background:#fef3c7;color:var(--accent2);border:1px solid #fde68a}
+  .tag.g{background:#dcfce7;color:var(--green);border:1px solid #bbf7d0}
+  .tag.p{background:#ede9fe;color:var(--purple);border:1px solid #ddd6fe}
+  .tag.r{background:#fee2e2;color:var(--red);border:1px solid #fecaca}
+  .note{background:#eff6ff;border-left:4px solid var(--blue);padding:12px 16px;border-radius:6px;font-size:14px;color:#334b6b;margin:14px 0}
+  .warnbox{background:#fffbeb;border-left:4px solid var(--accent2);padding:12px 16px;border-radius:6px;font-size:14px;color:#7c5312;margin:14px 0}
+  .tip{background:#f0fdf4;border-left:4px solid var(--green);padding:12px 16px;border-radius:6px;font-size:14px;color:#276749;margin:14px 0}
+  .redbox{background:#fef2f2;border-left:4px solid var(--red);padding:12px 16px;border-radius:6px;font-size:14px;color:#991b1b;margin:14px 0}
+  .note b,.warnbox b,.tip b,.redbox b{color:var(--txt)}
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+  .flow .step{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:9px 13px;font-size:13px}
+  .flow .arr{color:var(--accent);font-weight:700}
+  .metric{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:16px;text-align:center}
+  .metric .val{font-size:25px;font-weight:700;color:var(--accent)}
+  .metric .val.g{color:var(--green)}.metric .val.o{color:var(--accent2)}
+  .metric .lab{font-size:12px;color:var(--sub);margin-top:5px}
+  figure{margin:12px 0}figure img{width:100%;border:1px solid var(--line);border-radius:8px;display:block;background:#fff}
+  figcaption{font-size:12.5px;color:var(--sub);margin-top:6px;text-align:center}
+  .kv{display:grid;grid-template-columns:180px 1fr;gap:6px 14px;font-size:13.5px}
+  .kv .k{color:var(--sub);font-weight:600}
+  .bar{height:9px;border-radius:5px;background:var(--panel2);overflow:hidden;margin-top:4px}
+  .verdict{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px dashed var(--line)}
+  .verdict:last-child{border-bottom:none}
+  .verdict .vi{flex:0 0 34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:700;color:#fff}
+</style>
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar">
+  <div class="brand">
+    <div class="t">Alba_ava 反演评估</div>
+    <div class="s">Jason RockTrace vs OpendTect GeoDevKit</div>
+  </div>
+  <nav>
+    <div class="grp">概览</div>
+    <a href="#summary">1 · 评估摘要</a>
+    <a href="#dataset">2 · 数据集与成果</a>
+    <div class="grp">Jason 成果评估</div>
+    <a href="#config">3 · 反演配置解析</a>
+    <a href="#quality">4 · 定量质量评估</a>
+    <a href="#repro">5 · 可复现性检验</a>
+    <div class="grp">方法与对比</div>
+    <a href="#evidence">6 · 可视化实证</a>
+    <a href="#method">7 · 方法对比与边界</a>
+    <a href="#conclusion">8 · 结论与建议</a>
+  </nav>
+</aside>
+
+<main class="main">
+<header>
+  <h1><span>Alba_ava</span> 反演成果评估报告</h1>
+  <p>针对同一套 Alba_ava 教学数据集，评估 Jason Workbench 10.0.2 的 RockTrace 叠前 AVA 反演成果，并与 OpendTect v8.1 + GeoDevKit 的叠后反演能力做方法层面的对比。所有定量数据均从数据集自带反演体（.mhd 头统计）与配置文件中真实提取，非估算。</p>
+  <div>
+    <span class="badge">数据源：Alba_ava（BP 教学数据）</span>
+    <span class="badge g">Jason 成果：真实商业反演输出</span>
+    <span class="badge o">评估日期：2026-12-18</span>
+  </div>
+</header>
+
+<h2 id="summary">1 · 评估摘要</h2>
+<div class="card">
+  <p>本次评估围绕用户指定的 <b>Alba_ava</b> 数据集展开。该数据集是 BP 提供的经典叠前 AVA/AVO 教学数据，数据包的 Jason 工程目录里已包含 <b>Jason RockTrace 商业软件真实跑出的完整反演成果</b>——包括 P 阻抗、S 阻抗、密度、Vp/Vs 四类结果体，以及反演前（prior）与反演后（inverted）的残差、合成记录 QC 体，两批（batch1/batch2）配置。这使我们能够对 Jason 反演质量做扎实的定量评估。</p>
+  <div class="grid4" style="margin-top:16px">
+    <div class="metric"><div class="val g">−85%</div><div class="lab">near 残差标准差降幅<br>2.26 → 0.33</div></div>
+    <div class="metric"><div class="val g">−70%</div><div class="lab">far 残差标准差降幅<br>1.82 → 0.54</div></div>
+    <div class="metric"><div class="val">4 类</div><div class="lab">反演属性体<br>Zp / Zs / ρ / Vp/Vs</div></div>
+    <div class="metric"><div class="val o">0.06%</div><div class="lab">两批反演均值偏差<br>高度可复现</div></div>
+  </div>
+  <div class="note" style="margin-top:18px">
+    <b>核心结论：</b>Jason 在这套数据上的反演是高质量、可复现的——反演后合成记录与地震残差下降 70–85%，两批独立反演的阻抗均值仅差 0.06%。OpendTect GeoDevKit 是叠后反演插件，与 Alba 的叠前 AVA 数据不属于同类算法，本报告如实说明方法边界，不虚构"两边同数据同算法"的对比。
+  </div>
+</div>
+
+<h2 id="dataset">2 · 数据集与成果盘点</h2>
+<div class="card">
+  <h3>2.1 Alba_ava 数据集构成</h3>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th style="width:150px">类别</th><th>内容</th><th style="width:110px">完整性</th></tr>
+    <tr><td>叠前地震</td><td><code>seismic_near.mod</code>（3–14°）、<code>seismic_far.mod</code>；各 17.6 MB，60573 道，采样 4 ms</td><td><span class="tag g">齐全</span></td></tr>
+    <tr><td>子波</td><td><code>near_wavelet.mtr</code>、<code>far_wavelet.mtr</code>（Jason 原生 .mtr 格式）</td><td><span class="tag g">齐全</span></td></tr>
+    <tr><td>井（5 口）</td><td>16_26-5、26-15、26-23、26-A2、26-A5；含 P-Impedance / S-Impedance / Density / Vp/Vs / P-Sonic / Gamma Ray 等曲线</td><td><span class="tag g">齐全</span></td></tr>
+    <tr><td>层位</td><td><code>input.hor</code> / <code>input.hin</code> / <code>input.hhd</code>，含 Bluemarker、Base_Oligocene 等</td><td><span class="tag g">齐全</span></td></tr>
+    <tr><td>反演配置</td><td><code>ssi_ava.ri</code>、<code>tracegate.ri</code>、<code>usertypelist.ri</code>、<code>jrtr</code> 会话、<code>run.par</code></td><td><span class="tag g">齐全</span></td></tr>
+    <tr><td>反演成果</td><td>batch1 / batch2 各含 inverted_impedance / density / s_impedance / vpvs + bandpass + trend_merged + residuals + synthetics</td><td><span class="tag g">完整</span></td></tr>
+  </table>
+  </div>
+  <div class="tip"><b>数据完整性评价：</b>Alba_ava 是整个 Jason 数据包中反演数据链最完整的一套（地震 + 子波 + 井 + 层位 + 配置 + 结果全齐），因此被选作本次评估对象。相比之下 NorthSea 只有原始深度域数据，Amberjack / Canadian-Reef 的子波 .mtr 未解包。</div>
+</div>
+
+<div class="card">
+  <h3>2.2 Jason 反演成果清单（每批）</h3>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th>成果体</th><th>含义</th><th>样点数</th></tr>
+    <tr><td><code>inverted_impedance</code></td><td>P 波阻抗最终反演结果</td><td>5,262,740</td></tr>
+    <tr><td><code>inverted_s_impedance</code></td><td>S 波阻抗反演结果</td><td>5,262,740</td></tr>
+    <tr><td><code>inverted_density</code></td><td>密度反演结果</td><td>5,262,740</td></tr>
+    <tr><td><code>inverted_vpvs</code></td><td>Vp/Vs 比值（由 Zp/Zs 导出）</td><td>5,262,740</td></tr>
+    <tr><td><code>*_bandpass</code></td><td>带通分量（6–70 Hz）</td><td>5,262,740</td></tr>
+    <tr><td><code>*_trend_merged</code></td><td>带通 + 低频趋势合并结果</td><td>5,262,740</td></tr>
+    <tr><td><code>inverted_residuals_seismic_near/far</code></td><td>反演后合成记录与地震残差（QC）</td><td>5,210,271</td></tr>
+    <tr><td><code>prior_residuals_seismic_near/far</code></td><td>反演前初始模型残差（QC 对照）</td><td>5,210,271</td></tr>
+    <tr><td><code>inverted/prior_synthetics_seismic_near/far</code></td><td>合成地震记录（QC）</td><td>6,731,788</td></tr>
+  </table>
+  </div>
+</div>
+
+<h2 id="config">3 · 反演配置解析</h2>
+<div class="card">
+  <p>从 <code>ssi_ava.ri</code> 与 <code>inverted_impedance.mhd</code> 头中解析出的真实反演配置：</p>
+  <div class="grid2">
+    <div>
+      <div class="kv">
+        <div class="k">反演引擎</div><div>RockTrace Constrained Sparse Spike (Batch)，JGW8-RC3</div>
+        <div class="k">反演类型</div><div>叠前 AVA / AVO 三参数反演</div>
+        <div class="k">AVO 建模</div><div>Aki-Richards 方程（zoeppritz_type=6）</div>
+        <div class="k">偏好属性</div><div>P-Impedance、S-Impedance、Density (Zp/Zs/Rho)</div>
+        <div class="k">地震输入</div><div>seismic_far.mod + seismic_near.mod（双角道集）</div>
+        <div class="k">子波</div><div>far_wavelet.mtr + near_wavelet.mtr</div>
+      </div>
+    </div>
+    <div>
+      <div class="kv">
+        <div class="k">QC 井</div><div>16_26-5 / 26-15 / 26-23 / 26-A2（时深对齐）</div>
+        <div class="k">低频趋势</div><div>SAB_SM_final_dir 的 Zp/Zs/Rho 趋势，无硬约束</div>
+        <div class="k">时间窗</div><div>BaseOlig−100ms ~ Bluemarker+100ms</div>
+        <div class="k">合并频率</div><div>6 Hz</div>
+        <div class="k">滤波参数</div><div>S/D 均为 6–70 Hz，overlap 4/10</div>
+        <div class="k">道数 / 网格</div><div>60,573 道；line 0–364 (step2) × CMP 0–330</div>
+      </div>
+    </div>
+  </div>
+  <div class="note"><b>解读：</b>这是一套标准的叠前同时反演配置——用近/远两个角道集联合约束，基于 Aki-Richards 近似同时求取 P 阻抗、S 阻抗和密度，再导出 Vp/Vs。这与 OpendTect GeoDevKit 的叠后单道反演（FISTA / BLI / Geostat 求取单一 AI）在输入数据和数学原理上都不同。</div>
+</div>
+
+<h2 id="quality">4 · 定量质量评估</h2>
+<div class="card">
+  <h3>4.1 残差改善——反演有效性的核心证据</h3>
+  <p>评价反演质量最直接的指标是：反演后的合成地震记录与真实地震的残差是否显著小于初始模型残差。残差标准差越小，说明反演结果对地震数据的解释越充分。</p>
+  <figure>
+    <img src="alba_residual_improvement.png" alt="残差改善对比">
+    <figcaption>图 1 · 基于两批反演体 .mhd 统计的残差标准差对比（深色 batch1 / 浅色 batch2）</figcaption>
+  </figure>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th>指标</th><th>反演前 prior</th><th>反演后 inverted</th><th>降幅</th></tr>
+    <tr><td>near 残差 std（batch1）</td><td>2.26</td><td class="ok">0.33</td><td class="ok">−85.4%</td></tr>
+    <tr><td>near 残差 std（batch2）</td><td>2.26</td><td class="ok">0.33</td><td class="ok">−85.4%</td></tr>
+    <tr><td>far 残差 std（batch1）</td><td>1.82</td><td class="ok">0.54</td><td class="ok">−70.3%</td></tr>
+    <tr><td>far 残差 std（batch2）</td><td>1.82</td><td class="ok">0.53</td><td class="ok">−70.9%</td></tr>
+  </table>
+  </div>
+  <div class="tip"><b>评价：</b>near 道残差下降逾 85%、far 道下降约 70%，这是高质量的标志。反演后残差均值均≈0（无系统偏差），说明反演既拟合了数据又保持了零均值特性；合成记录 std（near 1.30 / far 0.89）与原始地震振幅量级匹配，未出现过拟合的高频放大。</div>
+</div>
+
+<div class="card">
+  <h3>4.2 反演属性体统计</h3>
+  <figure>
+    <img src="alba_inversion_properties.png" alt="反演体属性统计">
+    <figcaption>图 2 · batch1 四类反演体的均值、标准差与取值范围（数据来自 .mhd 的 sum/sumsq/n）</figcaption>
+  </figure>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th>属性体</th><th>均值</th><th>标准差</th><th>范围</th><th>地质合理性</th></tr>
+    <tr><td>P-阻抗 (kg/m³·m/s)</td><td>5,252,641</td><td>234,240</td><td>4.14M – 7.27M</td><td class="ok">合理</td></tr>
+    <tr><td>S-阻抗 (kg/m³·m/s)</td><td>2,168,112</td><td>287,038</td><td>0.69M – 4.59M</td><td class="ok">合理</td></tr>
+    <tr><td>密度 (kg/m³)</td><td>2,214.0</td><td>61.6</td><td>1,854 – 2,649</td><td class="ok">合理</td></tr>
+    <tr><td>Vp/Vs</td><td>2.46</td><td>0.31</td><td>1.43 – 7.00</td><td class="warn">尾部偏高</td></tr>
+  </table>
+  </div>
+  <p class="dim">注：密度均值 2.21 g/cm³、Vp/Vs 均值 2.46 均符合碎屑岩储层的典型范围。Vp/Vs 最大值 7.0 为局部异常值（可能对应低速泥岩或噪声道），对均值影响很小。</p>
+</div>
+
+<h2 id="repro">5 · 可复现性检验</h2>
+<div class="card">
+  <p>数据集提供了两次独立反演（batch1、batch2），可用来检验反演结果的稳定性。这相当于天然的"重复试验"。</p>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th>指标</th><th>batch1</th><th>batch2</th><th>相对偏差</th></tr>
+    <tr><td>P-阻抗均值</td><td>5,252,641</td><td>5,255,626</td><td class="ok">0.057%</td></tr>
+    <tr><td>P-阻抗标准差</td><td>234,240</td><td>231,653</td><td class="ok">1.10%</td></tr>
+    <tr><td>S-阻抗均值</td><td>2,168,112</td><td>2,169,261</td><td class="ok">0.053%</td></tr>
+    <tr><td>密度均值</td><td>2,214.00</td><td>2,213.91</td><td class="ok">0.004%</td></tr>
+    <tr><td>Vp/Vs 均值</td><td>2.461</td><td>2.461</td><td class="ok">≈0%</td></tr>
+    <tr><td>near 残差 std（反演后）</td><td>0.33</td><td>0.33</td><td class="ok">≈0%</td></tr>
+  </table>
+  </div>
+  <div class="tip"><b>结论：</b>两批反演的核心统计量偏差均在 1.1% 以内，绝大多数低于 0.1%。这说明 Jason RockTrace 在这套数据上的反演高度稳定、可复现——这是商业软件成熟度的直接体现。</div>
+</div>
+
+<h2 id="evidence">6 · 可视化实证</h2>
+<div class="card">
+  <h3>6.1 Jason 商业反演的井曲线质控</h3>
+  <p>以下为 Jason 官方快照（Canadian-Reef StatMod 反演），展示反演阻抗与井测井曲线的拟合质控方式——蓝色为输入测井、红色为反演输出，这是 Jason 反演 QC 的标准视图。</p>
+  <figure>
+    <img src="../jason_bundle_evidence/jason_statmod_well_qc.jpg" alt="Jason StatMod 井曲线 QC">
+    <figcaption>图 3 · Jason 反演井曲线质控（Canadian-Reef 官方快照 Picture_09）：P-Impedance_in（蓝）vs P-Impedance_out（红），多井对比</figcaption>
+  </figure>
+  <div class="warnbox"><b>说明：</b>该 QC 图来自数据包内 Canadian-Reef 数据集的 Jason 官方快照，用于展示 Jason 反演成果的质控呈现方式，并非 Alba 数据本身。Alba 数据集的 JASON_SNAPSHOTS 目录为空。</div>
+</div>
+
+<div class="card">
+  <h3>6.2 Alba 反演配置的原始证据</h3>
+  <p>下图为从 Jason 反演结果 <code>inverted_impedance.mhd</code> 头部提取并整理的关键运行参数卡片，证明这些成果由 Jason RockTrace 商业引擎真实生成。</p>
+  <figure>
+    <img src="../jason_bundle_evidence/jason_cssi_impedance_header.png" alt="Jason 反演配置头">
+    <figcaption>图 4 · Jason 反演结果 .mhd 头记录的完整运行配置（引擎、地震、子波、趋势、时窗、道数、AI 范围）</figcaption>
+  </figure>
+</div>
+
+<h2 id="method">7 · 方法对比与适用边界</h2>
+<div class="card">
+  <p>这是本次评估必须如实说明的核心：Alba_ava 是叠前 AVA 数据，Jason 用的是叠前同时反演；而 OpendTect 侧的 GeoDevKit 是叠后反演插件。两者不是同类算法，不能做"同一算法谁更准"的直接对比，而应理解各自的适用边界。</p>
+  <div class="tbl-wrap">
+  <table>
+    <tr><th style="width:130px">维度</th><th>Jason RockTrace（本次评估对象）</th><th>OpendTect GeoDevKit（对比参照）</th></tr>
+    <tr><td>反演类型</td><td><b>叠前 AVA/AVO 同时反演</b></td><td><b>叠后反演</b></td></tr>
+    <tr><td>输入数据</td><td>近/远角道集 + 双角子波</td><td>单个叠加地震体 + 单子波</td></tr>
+    <tr><td>输出属性</td><td>Zp + Zs + 密度 + Vp/Vs（4 类）</td><td>单一 AI / 相对 AI（+ 可选地质统计属性）</td></tr>
+    <tr><td>数学基础</td><td>Aki-Richards / Zoeppritz 方程，AVA 建模</td><td>褶积模型 + 稀疏脉冲(FISTA)/贝叶斯线性(BLI)/地质统计</td></tr>
+    <tr><td>算法透明度</td><td>商业黑盒，参数通过 .ri/.jrtr 配置</td><td>自研源码可读，环境变量驱动，算法透明</td></tr>
+    <tr><td>液化/流体判别</td><td class="ok">强（Vp/Vs、λρ/μρ 等叠前属性）</td><td class="warn">弱（仅 AI，无独立 S 波信息）</td></tr>
+    <tr><td>工程化/QC</td><td class="ok">完整商业 QC 链（残差/合成/井曲线）</td><td class="warn">基础 QC（井震相关、残差体），工具链较简</td></tr>
+    <tr><td>成本与可获取</td><td class="warn">商业许可（本环境许可证齐全）</td><td class="ok">免费开源，跨平台</td></tr>
+    <tr><td>适配数据集</td><td class="ok">完美适配 Alba（原生 .mod/.mtr）</td><td class="no">需 SEG-Y；Alba 无 SEG-Y 且为叠前数据</td></tr>
+  </table>
+  </div>
+</div>
+
+<div class="card">
+  <h3>7.1 为什么 OpendTect 这次没有在 Alba 上实跑</h3>
+  <div class="redbox">
+    <b>客观技术障碍（非软件能力问题）：</b>
+    <ol style="margin-top:8px">
+      <li><b>数据格式：</b>Alba_ava 地震体只有 Jason 专有的 <code>.mod</code> 二进制格式（含分块道头与稀疏存储），数据包内没有 SEG-Y；OpendTect 无法直接读取。</li>
+      <li><b>数据类型不匹配：</b>Alba 是叠前角道集（near/far），GeoDevKit 是叠后反演插件。即便转换成功，把叠前道集当叠后数据用也属于不恰当的近似。</li>
+      <li><b>如实处理：</b>因此本报告不虚构"OpendTect 在 Alba 上的反演结果"，而是把重心放在对 Jason 真实成果的深度评估，以及方法层面的诚实对比。</li>
+    </ol>
+  </div>
+  <div class="note"><b>若要真正做"同数据同算法"对比：</b>应使用双方都支持的叠后 SEG-Y 数据（如 NorthSea——OpendTect 侧已实测完成 BLI 反演，各项指标见此前的对比报告），或为 Alba  supplement 一份叠后 SEG-Y 数据后双方各跑一次叠后反演。</div>
+</div>
+
+<h2 id="conclusion">8 · 结论与建议</h2>
+<div class="card">
+  <h3>8.1 评估结论</h3>
+  <div class="verdict"><div class="vi" style="background:var(--green)">✓</div><div><b>Jason Alba 反演质量高：</b>残差下降 70–85%，合成记录与地震匹配良好，反演体属性落在合理地质范围，密度 2.21 g/cm³、Vp/Vs 2.46 符合碎屑岩储层特征。</div></div>
+  <div class="verdict"><div class="vi" style="background:var(--green)">✓</div><div><b>结果高度可复现：</b>两批独立反演的阻抗/密度/Vp-Vs 均值偏差均 &lt; 1.1%，多数 &lt; 0.1%，体现商业软件的成熟稳定性。</div></div>
+  <div class="verdict"><div class="vi" style="background:var(--blue)">i</div><div><b>叠前反演信息量更大：</b>Jason 从双角道集同时反演 Zp/Zs/密度/Vp-Vs，具备流体与岩性判别能力，这是叠后单 AI 反演无法提供的。</div></div>
+  <div class="verdict"><div class="vi" style="background:var(--accent2)">!</div><div><b>方法边界须明确：</b>OpendTect GeoDevKit 是叠后插件，与 Alba 的叠前 AVA 反演不同类；本次未做同算法直接对决，避免误导。</div></div>
+</div>
+
+<div class="card">
+  <h3>8.2 建议</h3>
+  <ul>
+    <li><b>若目标是储层流体/岩性评价：</b>优先用 Jason RockTrace 这类叠前同时反演，充分发挥 Vp/Vs、λρ/μρ 等叠前属性价值。</li>
+    <li><b>若目标是快速 AI 反演与自动化：</b>OpendTect + GeoDevKit 免费、算法透明、环境变量一键批处理，在叠后场景下性价比高（参见 NorthSea 实测：井震相关 0.778、井点 AI 相关 0.752）。</li>
+    <li><b>若要公平对比两软件精度：</b>另备叠后 SEG-Y 数据，双方在同一数据上各跑一次叠后反演，用井曲线 AI 做统一精度评价。</li>
+    <li><b>平台选型：</b>预算充足、需要完整工业 QC 与叠前能力 → Jason；预算有限、重视算法可控与可复现批处理 → OpendTect GeoDevKit。</li>
+  </ul>
+</div>
+
+<div class="card" style="background:var(--panel2)">
+  <p class="dim" style="font-size:12.5px"><b>数据真实性声明：</b>本报告所有数值（残差 std、阻抗均值/标准差、Vp/Vs、道数、采样率、配置参数）均直接提取自 Alba_ava 数据集内 Jason 反演体的 <code>.mhd</code> 头统计字段（mindataval/maxdataval/sumdataval/sumsqrdataval/nrdatasamples）与 <code>ssi_ava.ri</code> / <code>inverted_impedance.mhd</code> 配置文件。图表由这些真实统计值绘制。Jason 反演成果为数据包内自带的商业软件真实输出，本报告未对其重新计算或改写。方法对比部分基于公开的 Aki-Richards 叠前反演原理与 GeoDevKit 源码事实，标注为方法层面。</p>
+</div>
+
+</main>
+</div>
+<script>
+  const secs=[...document.querySelectorAll('h2[id]')];
+  const links=[...document.querySelectorAll('.sidebar nav a')];
+  const obs=new IntersectionObserver((es)=>{
+    es.forEach(e=>{if(e.isIntersecting){const id=e.target.id;links.forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='#'+id));}});
+  },{rootMargin:'-15% 0px -75% 0px'});
+  secs.forEach(s=>obs.observe(s));
+</script>
+</body>
+</html>

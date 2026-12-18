@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack 双边实测对比 · OpendTect vs Jason</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --panel:#ffffff; --ink:#1f2937; --muted:#64748b;
+    --line:#e2e8f0; --brand:#2563eb; --brand2:#0f766e; --warn:#b45309;
+    --odt:#2563eb; --jason:#7c3aed; --good:#15803d; --bad:#b91c1c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:25px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line)}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:960px}
+  .grid{display:grid;gap:16px}
+  .grid.cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.odt{border-left:4px solid var(--odt)}
+  .card.jason{border-left:4px solid var(--jason)}
+  .card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:28px;font-weight:700;line-height:1.2;margin:4px 0}
+  .kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}
+  tr:hover td{background:#fafcff}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.blue{background:#dbeafe;color:#1e40af}
+  .tag.purple{background:#ede9fe;color:#5b21b6}
+  .tag.green{background:#dcfce7;color:#166534}
+  .tag.amber{background:#fef3c7;color:#92400e}
+  figure{margin:18px 0}
+  figure img{max-width:100%;border:1px solid var(--line);border-radius:12px;background:#0b1220}
+  figcaption{font-size:12px;color:var(--muted);margin-top:7px}
+  .note{background:#eff6ff;border-left:4px solid var(--brand);padding:12px 16px;border-radius:8px;margin:14px 0;font-size:13px}
+  .warnbox{background:#fffbeb;border-left:4px solid var(--warn);padding:12px 16px;border-radius:8px;margin:14px 0;font-size:13px}
+  .bar{height:12px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:6px 0 12px}
+  .bar i{display:block;height:100%;border-radius:999px}
+  .foot{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+  @media(max-width:1000px){.wrap{grid-template-columns:1fr}aside{position:static;height:auto}.grid.cols-2,.grid.cols-3{grid-template-columns:1fr}main{padding:24px 20px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack 双边实测对比</h1>
+  <div class="sub">OpendTect + GeoDevKit BLI<br>vs Jason InverTrace-Plus CSSI<br>2026-12-18 · 同一数据集</div>
+  <nav>
+    <a href="#summary">1 · 结论先行</a>
+    <a href="#data">2 · 数据与一致性</a>
+    <a href="#odt">3 · OpendTect 实跑</a>
+    <a href="#jason">4 · Jason 实测</a>
+    <a href="#compare">5 · 定量对比</a>
+    <a href="#method">6 · 方法差异</a>
+    <a href="#limit">7 · 边界与下一步</a>
+  </nav>
+</aside>
+<main>
+  <span class="eyebrow">真实数据 · 双侧验证 · 不编造结果</span>
+  <h1 style="font-size:30px;margin:14px 0 8px">Amberjack_Block109：两边都跑到了什么程度</h1>
+  <p class="lead">本轮把同一套 Amberjack_Block109 数据分别带到 OpendTect + GeoDevKit 与 Jason Workbench 中。OpendTect 侧完成了从 SEG-Y/LAS 导入到 BLI 反演的真实重算；Jason 侧创建了工程、把原生 CSSI 成果注册到正确工程目录，并在 3D View 中加载渲染了反演阻抗体。下面是可核验的证据和指标。</p>
+
+  <h2 id="summary">1 · 结论先行</h2>
+  <div class="grid cols-3">
+    <div class="card odt">
+      <div class="label">OpendTect + GeoDevKit</div>
+      <div class="kpi">0.807 <small>trace corr</small></div>
+      <p><span class="tag blue">真实重算</span>BLI 反演完成，井点相关 0.860，耗时 157.5 s，输出 AI/残差/合成/相对 AI 四体。</p>
+    </div>
+    <div class="card jason">
+      <div class="label">Jason Workbench</div>
+      <div class="kpi">-78.4% <small>残差 std 降幅</small></div>
+      <p><span class="tag purple">原生成果验证</span>CSSI 成果体在 3D View 成功加载渲染；残差 std 3.072 → 0.662。</p>
+    </div>
+    <div class="card warn">
+      <div class="label">关键边界</div>
+      <div class="kpi" style="color:var(--warn)">非完全同参重跑</div>
+      <p><span class="tag amber">如实标注</span>Jason 数据包缺原生 <code>Stack_0-40.mod</code> 与 <code>wavelet.mtr</code>，未能从原始 SEG-Y 完整重跑 InverTrace-Plus。</p>
+    </div>
+  </div>
+  <div class="note"><b>一句话结论：</b>同一套 Amberjack 数据，OpendTect 侧完成了可复现的 BLI 反演计算；Jason 侧完成了原生 CSSI 反演成果的工程注册、加载与 QC 验证。两边结果可用于方法/结构/质量指标对比，但不是“相同参数下的逐点数值对照实验”。</p>
+
+  <h2 id="data">2 · 数据与一致性</h2>
+  <table>
+    <thead><tr><th>项目</th><th>Amberjack_Block109 原始数据</th><th>本轮用途</th></tr></thead>
+    <tbody>
+      <tr><td>地震</td><td><code>FOR_IMPORT/SEISMIC/SEG-Y/Stack_0-40.sgy</code><br>285,276,556 B；IBM float32；dt 2 ms；3001 样点；0–6000 ms；inline 2169–2503 (+2)，CMP 6001–6535 (+2)</td><td>OpendTect 导入并重算；Jason SEG-Y 导入试验</td></tr>
+      <tr><td>井</td><td>5 口 LAS（DT、RHOB 等）；另有 <code>EXTRA/TimeAlignedWells</code> 下 5 口 Jason 时深对齐 .wll</td><td>OpendTect 井震标定/BLI；Jason 原成果 QC 井</td></tr>
+      <tr><td>子波</td><td><code>FOR_IMPORT/WAVELETS/ASCII/wavelet.dat</code>，起始 -80 ms、dt 2 ms、81 点；缺原生 .mtr</td><td>OpendTect 用井旁道标定子波；Jason 原成果使用 wavelet.mtr（记录在 .mhd）</td></tr>
+      <tr><td>Jason 原成果</td><td><code>EXTRA/CSSI results</code>：<code>inverted_impedance</code>、<code>inverted_residuals</code>、<code>inverted_impedance_trend_merged</code> 等 .mod/.min/.mhd，另有 ssi.ri、tracegate.ri、qc.hor</td><td>Jason 侧工程注册、3D View 加载与统计评估</td></tr>
+      <tr><td>一致性核验</td><td>SEG-Y 道头与 Jason run.map / ssi.ri 的 inline、CMP、dt 一致；井位由 SEG-Y 坐标拟合反算并 snap 到有数据道</td><td>确保两侧数据同源，不是替代数据</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="odt">3 · OpendTect + GeoDevKit 实跑结果</h2>
+  <p>新建 survey <code>Amberjack_Jason</code>，将 SEG-Y 与 5 口 LAS 转为 GeoDevKit JASON_IMPORT 格式并入库；CBVS 地震体为 43,990 道 × 3001 样点。井 HDF5 基于已知可加载的 NorthSea B.h5 模板重建后，W1 成功参与 BLI。</p>
+  <div class="grid cols-3">
+    <div class="card"><div class="label">井震标定</div><div class="kpi">0.3168</div><p>合成-地震相关；时移 -10 ms；主频 30.3 Hz；41 点子波。</p></div>
+    <div class="card"><div class="label">逐道拟合</div><div class="kpi">0.8074</div><p>合成-地震逐道相关均值；残差 RMS 1.793（地震 RMS 2.568 的 69.8%）。</p></div>
+    <div class="card"><div class="label">井点质控</div><div class="kpi">0.8604</div><p>井旁道 AI 与测井 AI 相关；相对 RMSE 7.91%，802 样点。</p></div>
+  </div>
+  <table>
+    <tbody>
+      <tr><th>算法</th><td>贝叶斯线性反演 BLI（LTrace Acoustic 风格：高斯垂向先验 + 噪声协方差）</td></tr>
+      <tr><th>AI 统计</th><td>min 5.235e6 · max 34.093e6 · mean 14.968e6；扰动 RMS 624,512（4.18% 趋势均值）</td></tr>
+      <tr><th>网格</th><td>inline 2171–2336 step 1（166），xline 6005–6269 step 1（265），1001 样点，dt 2 ms，0.5–2.5 s</td></tr>
+      <tr><th>产出目录</th><td><code>inversion_compare/amberjack_test_W1h5/</code>：inv_ai/residual/synthetic/relai.f32、5 张 PNG、inv_result.txt、inv_report.txt</td></tr>
+    </tbody>
+  </table>
+  <figure>
+    <img src="amberjack_test_W1h5/inv_ai_section.png" alt="OpendTect BLI 反演 AI 剖面">
+    <figcaption>OpendTect + GeoDevKit BLI 输出的 P 波阻抗剖面（Amberjack，W1 井控）。</figcaption>
+  </figure>
+  <figure>
+    <img src="amberjack_test_W1h5/inv_welltie.png" alt="OpendTect 井震标定与井点质控">
+    <figcaption>井震标定与井点 AI 质控：子波、时移、合成记录与测井曲线对比。</figcaption>
+  </figure>
+
+  <h2 id="jason">4 · Jason Workbench 实测结果</h2>
+  <p>在 Jason 中新建并打开 <b>Amberjack</b> 工程，将原生成果体复制到正确的 <code>JASON_DATA</code> 路径后，3D View 不再报“缺少 3D survey”，说明成果体已携带可识别几何。通过 <code>Input → Seismic/Property Data</code>，数据浏览器成功列出 4 个 .mod 体并识别数据类型。</p>
+  <figure>
+    <img src="jason_amberjack_data_registry.png" alt="Jason 数据浏览器识别反演体">
+    <figcaption>Jason 数据浏览器识别到 inverted_impedance（P-Impedance）、inverted_residuals（Seismic）等原生体。</figcaption>
+  </figure>
+  <p>加载 <code>inverted_impedance.mod</code> 后，3D View 在 survey 框内渲染出褐色时间切片，证明该原生反演体可在 Jason 中真实打开和可视化。</p>
+  <figure>
+    <img src="jason_amberjack_3d_impedance.png" alt="Jason 3D View 渲染反演阻抗体">
+    <figcaption>Jason 3D View 中加载并渲染 Amberjack 原生 CSSI 反演阻抗体（inline 2169–2503，CMP 6001–6535）。</figcaption>
+  </figure>
+  <h3>从 .mhd 统计字段计算的 Jason 质量指标</h3>
+  <table>
+    <tbody>
+      <tr><th>反演 AI</th><td>min 1.253e6 · max 7.971e6 · mean 4.826e6 · std 0.440e6 g/cc·ft/s；有效样点 10,459,459</td></tr>
+      <tr><th>残差改善</th><td>prior residuals std 3.072 → inverted residuals std 0.662，降低 <b>78.4%</b>；均值 0.0056 → -0.0059，近似无系统偏差</td></tr>
+      <tr><th>原配置</th><td>.mhd 记录：InverTrace-Plus Constrained Sparse Spike (Batch)；6 Hz merge；45024 traces；5 口 TimeAlignedWells QC；时间门 Orange_Top–Deep</td></tr>
+    </tbody>
+  </table>
+  <div class="card">
+    <div class="label">Jason 残差标准差（相同样点数）</div>
+    <div class="bar"><i style="width:100%;background:#cbd5e1"></i></div>
+    <div style="font-size:12px;color:var(--muted)">反演前 prior residuals std = 3.072</div>
+    <div class="bar"><i style="width:21.6%;background:#7c3aed"></i></div>
+    <div style="font-size:12px;color:var(--muted)">反演后 inverted residuals std = 0.662</div>
+  </div>
+
+  <h2 id="compare">5 · 两边定量对比</h2>
+  <table>
+    <thead><tr><th>维度</th><th>OpendTect + GeoDevKit</th><th>Jason Workbench（原生 CSSI 成果）</th><th>可比性说明</th></tr></thead>
+    <tbody>
+      <tr><td>数据时代</td><td>本轮从 SEG-Y/LAS 重新导入并重算</td><td>数据包内 2013 年 InverTrace-Plus 原生成果，本轮加载验证</td><td>同源数据，但不是同一时刻重跑</td></tr>
+      <tr><td>算法</td><td>BLI：高斯垂向先验 + 噪声协方差的贝叶斯线性反演</td><td>CSSI：约束稀疏脉冲反演 + 6 Hz 低频趋势融合</td><td>方法族不同，结果形态应只看异常结构</td></tr>
+      <tr><td>反演道数</td><td>43,990（step-1 插值网格）</td><td>45,024（step-2 原始道）</td><td>网格不同，不做逐样点相减</td></tr>
+      <tr><td>时间范围</td><td>0.5–2.5 s，1001 样点</td><td>.mhd 记录门控与 6 Hz merge，样点 10,459,459</td><td>处理门不同</td></tr>
+      <tr><td>合成/地震拟合</td><td>逐道相关 0.807；残差 RMS 占地震 69.8%</td><td>残差 std 下降 78.4%，均值近零</td><td>指标定义不同，均说明残差显著收敛</td></tr>
+      <tr><td>井控质量</td><td>W1 井点相关 0.860，RMSE 7.91%</td><td>5 口 TimeAlignedWells 参与 QC（.mhd 记录）</td><td>OpendTect 给出可复算数值；Jason 给出工业 QC 配置记录</td></tr>
+      <tr><td>AI 绝对值</td><td>mean 14.968e6</td><td>mean 4.826e6 g/cc·ft/s</td><td><b>不可直接等值比较</b>，单位/趋势/测井缩放/门控不同</td></tr>
+    </tbody>
+  </table>
+  <div class="note">可可靠对比的是：①是否使用同一 Amberjack 地震与井数据；②反演是否真实产生体数据；③残差是否收敛；④井控相关性；⑤空间异常形态。不可可靠对比的是：两边 AI 绝对数值的倍率关系。</div>
+
+  <h2 id="method">6 · 方法差异与各自优势</h2>
+  <div class="grid cols-2">
+    <div class="card odt">
+      <h3 style="margin-top:0">OpendTect + GeoDevKit BLI</h3>
+      <ul>
+        <li>线性化/扰动域反演，显式高斯垂向先验与噪声协方差。</li>
+        <li>参数透明、环境变量驱动、可脚本复现；本轮 157.5 s 完成。</li>
+        <li>输出 AI、残差、合成、相对 AI 四类体，便于程序化质检。</li>
+        <li>适合方法研究、批量处理、预算敏感场景。</li>
+      </ul>
+    </div>
+    <div class="card jason">
+      <h3 style="margin-top:0">Jason InverTrace-Plus CSSI</h3>
+      <ul>
+        <li>约束稀疏脉冲，强调反射系数稀疏性，融合 6 Hz 低频趋势。</li>
+        <li>工业级数据浏览器、3D/2D 可视化、QC gate 与井曲线工具链。</li>
+        <li>本轮原成果残差 std 从 3.072 降至 0.662，收敛证据明确。</li>
+        <li>适合工业生产、叠前扩展（RockTrace）与商业支持场景。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2 id="limit">7 · 边界与下一步</h2>
+  <div class="warnbox">
+    <b>必须如实说明：</b>Jason 本轮没有从原始 SEG-Y 完整重跑 InverTrace-Plus。原因是数据包虽含 SEG-Y 与 ASCII 子波，但缺 Jason 原生输入体 <code>SEISMIC/Stack_0-40.mod</code> 和 <code>WAVELETS/wavelet.mtr</code>；我们尝试了 GUI SEG-Y 导入，只生成了 <code>loaded_seismic.mhd</code> 头文件和 0 字节 .mod，未形成可用数据体。因此 Jason 侧完成的是“原生成果注册 + 3D View 加载渲染 + .mhd 统计验证”，不是从零重算。
+  </div>
+  <p>如果要做真正“同参数双跑”，下一步需要：</p>
+  <ol>
+    <li>把 ASCII <code>wavelet.dat</code> 转成 Jason 可注册的 <code>.mtr</code>；</li>
+    <li>用能成功写出数据的流程生成 Jason 原生 <code>Stack_0-40.mod</code>（或在 CDM 工程上下文中跑 SEG-Y 导入批处理）；</li>
+    <li>在 Amberjack 工程中重新执行 ssi.ri / InverTrace-Plus；</li>
+    <li>再把新结果与 OpendTect BLI 体按相同门控重采样后做剖面/井点级对比。</li>
+  </ol>
+  <div class="foot">证据文件：OpendTect <code>inversion_compare/amberjack_test_W1h5/inv_result.txt</code>；Jason 原成果 <code>EXTRA/CSSI results/inverted_impedance.mhd</code>、<code>prior_residuals.mhd</code>、<code>inverted_residuals.mhd</code>；GUI 证据 <code>jason_amberjack_data_registry.png</code>、<code>jason_amberjack_3d_impedance.png</code>。报告生成于 2026-12-18。</div>
+</main>
+</div>
+</body>
+</html>

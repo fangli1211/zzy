@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpendTect v8.1 + GeoDevKit 叠后反演操作手册</title>
+<style>
+  :root{
+    --bg:#0f1420; --panel:#171f30; --panel2:#1e2a40; --line:#2b3a55;
+    --txt:#e6edf7; --sub:#9db0cc; --accent:#4dd0e1; --accent2:#ffb74d;
+    --green:#66bb6a; --red:#ef5350; --blue:#5b9dff; --purple:#b388ff;
+    --code-bg:#0b1018;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--txt);font-family:"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.7;font-size:15px}
+  a{color:var(--accent);text-decoration:none}
+  code{font-family:"Cascadia Code","Consolas",monospace;font-size:.9em;background:#132038;color:#8fe3ee;padding:1px 6px;border-radius:4px;word-break:break-all}
+
+  /* layout */
+  .layout{display:flex;max-width:1500px;margin:0 auto}
+  .sidebar{width:260px;flex:0 0 260px;position:sticky;top:0;height:100vh;overflow-y:auto;background:#121a2a;border-right:1px solid var(--line);padding:26px 0 40px}
+  .sidebar .brand{padding:0 20px 16px;border-bottom:1px solid var(--line);margin-bottom:12px}
+  .sidebar .brand .t{font-size:16px;font-weight:700;color:var(--accent)}
+  .sidebar .brand .s{font-size:12px;color:var(--sub);margin-top:4px}
+  .sidebar nav a{display:block;padding:7px 20px;color:var(--sub);font-size:13.5px;border-left:3px solid transparent;transition:.15s}
+  .sidebar nav a:hover{color:var(--txt);background:#18243a}
+  .sidebar nav a.active{color:var(--accent);border-left-color:var(--accent);background:#18243a;font-weight:600}
+  .sidebar nav .grp{font-size:11px;letter-spacing:1px;color:#61748f;text-transform:uppercase;padding:16px 20px 4px}
+  .main{flex:1;min-width:0;padding:0 40px 80px}
+
+  /* header */
+  header{padding:44px 0 30px;border-bottom:1px solid var(--line);margin-bottom:8px}
+  header h1{font-size:32px;font-weight:700;letter-spacing:.5px;line-height:1.3}
+  header h1 span{color:var(--accent)}
+  header p{color:var(--sub);margin-top:12px;font-size:15px;max-width:900px}
+  .badge{display:inline-block;background:#1c3350;color:var(--accent);border:1px solid #2b5578;border-radius:20px;padding:3px 14px;font-size:12px;margin-right:8px;margin-top:16px}
+  .badge.g{background:#1b3a22;color:var(--green);border-color:#2c5a36}
+  .badge.o{background:#3a2b12;color:var(--accent2);border-color:#6b4d1c}
+
+  h2{font-size:23px;margin:44px 0 18px;padding-left:14px;border-left:4px solid var(--accent);scroll-margin-top:20px}
+  h3{font-size:17px;margin:26px 0 12px;color:var(--accent2);scroll-margin-top:20px}
+  h4{font-size:15px;margin:18px 0 8px;color:var(--purple)}
+  p{margin:10px 0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;margin:16px 0}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+  @media(max-width:1100px){.grid2,.grid3,.grid4{grid-template-columns:1fr}}
+  @media(max-width:820px){.sidebar{display:none}.main{padding:0 18px 60px}header h1{font-size:25px}}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:10px}
+  th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--accent);font-weight:600}
+  td.dim,.dim{color:var(--sub)}
+  tr:nth-child(even) td{background:#141d2e}
+  .tbl-wrap{overflow-x:auto}
+
+  ul,ol{margin:10px 0 10px 22px}li{margin:6px 0}
+  .ok{color:var(--green)}.warn{color:var(--accent2)}.no{color:var(--red)}
+  .tag{display:inline-block;padding:2px 9px;border-radius:6px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .tag.b{background:#12313a;color:#6fe3f0;border:1px solid #1c5b6b}
+  .tag.o{background:#3a2b12;color:#ffca72;border:1px solid #6b4d1c}
+  .tag.p{background:#2a1f42;color:#c9a7ff;border:1px solid #4a367a}
+  .tag.g{background:#1b3a22;color:#8fdc96;border:1px solid #2c5a36}
+
+  .note{background:#1a2740;border-left:4px solid var(--blue);padding:12px 16px;border-radius:6px;font-size:14px;color:var(--sub);margin:14px 0}
+  .warnbox{background:#2e2412;border-left:4px solid var(--accent2);padding:12px 16px;border-radius:6px;font-size:14px;color:#e8c98a;margin:14px 0}
+  .tip{background:#142c24;border-left:4px solid var(--green);padding:12px 16px;border-radius:6px;font-size:14px;color:#a9d9b4;margin:14px 0}
+  .note b,.warnbox b,.tip b{color:var(--txt)}
+
+  /* flow */
+  .flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+  .flow .step{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:9px 13px;font-size:13px}
+  .flow .arr{color:var(--accent);font-weight:700}
+  .steps{display:flex;flex-direction:column;gap:0;margin-top:8px}
+  .stepcard{display:flex;gap:16px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:10px 0;position:relative}
+  .stepcard .num{flex:0 0 40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#1c5b6b,#12313a);border:1px solid #2b7a8c;color:var(--accent);font-weight:700;font-size:17px;display:flex;align-items:center;justify-content:center}
+  .stepcard .body{flex:1}
+  .stepcard .body h4{margin:0 0 6px;color:var(--txt);font-size:16px}
+  .stepcard .body .meta{font-size:12.5px;color:var(--sub);margin-top:8px}
+
+  /* code */
+  pre{background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:16px 18px;overflow-x:auto;margin:12px 0;font-family:"Cascadia Code","Consolas",monospace;font-size:13px;line-height:1.6;color:#cfe3f5}
+  pre .c{color:#5f7a95}.k{color:#c9a7ff}.v{color:#ffca72}.f{color:#8fe3ee}
+  .codehead{background:#16233a;border:1px solid var(--line);border-bottom:none;border-radius:8px 8px 0 0;padding:8px 16px;font-size:12px;color:var(--sub);display:flex;justify-content:space-between}
+  .codehead + pre{border-radius:0 0 8px 8px;margin-top:0}
+
+  /* metrics */
+  .metric{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:16px;text-align:center}
+  .metric .val{font-size:25px;font-weight:700;color:var(--accent)}
+  .metric .val.g{color:var(--green)}.metric .val.o{color:var(--accent2)}
+  .metric .lab{font-size:12px;color:var(--sub);margin-top:5px}
+
+  figure{margin:12px 0}figure img{width:100%;border:1px solid var(--line);border-radius:8px;display:block}
+  figcaption{color:var(--sub);font-size:12.5px;margin-top:7px;text-align:center}
+
+  .toc-mini{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 22px;margin:16px 0}
+  .toc-mini a{display:inline-block;margin:4px 14px 4px 0;font-size:13.5px}
+  .toc-mini a::before{content:"▸ ";color:var(--accent)}
+
+  .kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:13.5px;margin-top:8px}
+  .kv .k{color:var(--accent);font-family:"Cascadia Code",monospace}
+  .kv .v{color:var(--txt)}
+
+  footer{text-align:center;color:var(--sub);font-size:12.5px;margin-top:50px;padding-top:22px;border-top:1px solid var(--line)}
+  .backtop{position:fixed;right:22px;bottom:22px;background:#1c3350;border:1px solid #2b5578;color:var(--accent);border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;opacity:.85}
+  .backtop:hover{opacity:1}
+</style>
+</head>
+<body>
+<div class="layout">
+
+<!-- ============ SIDEBAR ============ -->
+<aside class="sidebar">
+  <div class="brand">
+    <div class="t">反演操作手册</div>
+    <div class="s">OpendTect v8.1 · GeoDevKit</div>
+  </div>
+  <nav id="nav">
+    <div class="grp">入门</div>
+    <a href="#overview">1 · 手册概述</a>
+    <a href="#env">2 · 环境与部署</a>
+    <a href="#data">3 · 数据准备</a>
+    <div class="grp">操作流程</div>
+    <a href="#workflow">4 · 四步工作流程</a>
+    <a href="#ui">5 · UI 操作指南</a>
+    <div class="grp">算法与参数</div>
+    <a href="#algorithms">6 · 反演算法详解</a>
+    <a href="#params">7 · 核心参数速查</a>
+    <a href="#envvars">8 · 环境变量速查表</a>
+    <div class="grp">自动化与成果</div>
+    <a href="#auto">9 · 自动验收模式</a>
+    <a href="#output">10 · 成果输出与格式</a>
+    <div class="grp">实战</div>
+    <a href="#case">11 · North_Sea 实测案例</a>
+    <a href="#faq">12 · 常见问题与易错点</a>
+  </nav>
+</aside>
+
+<!-- ============ MAIN ============ -->
+<main class="main">
+
+<header>
+  <h1>OpendTect v8.1 + GeoDevKit <span>叠后地震反演操作手册</span></h1>
+  <p>面向地震解释与储层表征的自研反演插件完整操作指南——涵盖井震标定、井控低频建模、四种反演算法（FISTA / Wiener / BLI / GeoStat）、环境变量驱动的自动验收模式，以及成果写回与导出。</p>
+  <div>
+    <span class="badge">版本：GeoDevKit / GeoDevInv</span>
+    <span class="badge g">平台：OpendTect v8.1 · C++17 / Qt6.9 / OSG</span>
+    <span class="badge o">实测数据：North_Sea（833 MB SEG-Y）</span>
+  </div>
+</header>
+
+<div class="toc-mini">
+  <b style="color:var(--accent2)">快速跳转：</b>
+  <a href="#workflow">四步流程</a><a href="#ui">菜单与对话框</a><a href="#algorithms">四种算法</a><a href="#envvars">环境变量表</a><a href="#auto">一键脚本</a><a href="#case">实测案例</a><a href="#faq">易错点</a>
+</div>
+
+<!-- 1 概述 -->
+<h2 id="overview">1 · 手册概述</h2>
+<div class="card">
+  <h3>1.1 这是什么</h3>
+  <p><b>GeoDevKit</b> 是挂在 OpendTect v8.1 上的自研插件（<code>uiGeoDevKit.dll</code>），其反演模块 <b>GeoDevInv</b> 提供了一条完整的叠后波阻抗反演流水线。它复刻了商业软件（Jason LTrace Acoustic / StatMod）的核心算法，但以开源、可脚本化、参数可追溯的方式运行。</p>
+  <p>本手册基于<b>插件源码原文</b>、<b>真实运行脚本</b>与<b>实测质量报告</b>编写，所有参数名、取值、默认值均可追溯到代码，非臆造。</p>
+  <h3>1.2 适用读者</h3>
+  <ul>
+    <li>需要在 OpendTect 中做叠后波阻抗 / Vp-Vs 反演的地震解释人员</li>
+    <li>需要批量、可复现运行反演并导出机器可读成果的处理人员</li>
+    <li>希望理解 BLI / GeoStat 算法参数含义并进行质控的地球物理工程师</li>
+  </ul>
+  <h3>1.3 核心能力一览</h3>
+  <div class="grid4">
+    <div class="metric"><div class="val">4</div><div class="lab">反演算法</div></div>
+    <div class="metric"><div class="val">4</div><div class="lab">标准工作流步骤</div></div>
+    <div class="metric"><div class="val g">60+</div><div class="lab">可调环境变量</div></div>
+    <div class="metric"><div class="val o">CBVS+f32+PNG</div><div class="lab">输出形态</div></div>
+  </div>
+  <div class="note"><b>前置约定：</b>本手册假设你已有 OpendTect v8.1 可运行工区、三维时间域（TWT）地震体，以及带井轨迹与时深关系的井数据。若尚未导入数据，请先完成第 3 节的数据准备。</div>
+</div>
+
+<!-- 2 环境 -->
+<h2 id="env">2 · 环境与部署</h2>
+<div class="card">
+  <h3>2.1 运行环境（本机实测）</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>项目</th><th>实测配置</th><th>说明</th></tr>
+    <tr><td>OpendTect 安装</td><td class="dim">D:/OpendTect（源码编译版 v8.1）</td><td>可执行文件 <code>inst/bin/win64/Release/od_main.exe</code></td></tr>
+    <tr><td>编译工具链</td><td class="dim">VS2022 MSVC 14.44 + Windows SDK 10.0.22621</td><td>C++17 / Qt 6.9 / OSG，pixi 管理依赖</td></tr>
+    <tr><td>数据根目录</td><td class="dim">E:/OpendTectData</td><td>通过 <code>--dataroot</code> 指定</td></tr>
+    <tr><td>当前工区（survey）</td><td class="dim">NorthSea_Jason</td><td>通过 <code>--survey</code> 指定</td></tr>
+    <tr><td>插件交付物</td><td class="dim">uiGeoDevKit.dll + od_main.uiGeoDevKit.alo</td><td>已部署到 <code>inst/bin</code> 与 <code>inst/plugins</code></td></tr>
+    <tr><td>对比软件（可选）</td><td class="dim">Jason Workbench 10.0.2 + FlexLM 27012@localhost</td><td>仅用于结果对比，反演本身不依赖</td></tr>
+  </table></div>
+
+  <h3>2.2 启动 OpendTect</h3>
+  <p>正常双击 <code>od_main.exe</code> 即可，插件随主程序自动加载。若需脚本化带参数启动（自动模式会用到）：</p>
+  <div class="codehead"><span>命令行</span><span>bash / cmd</span></div>
+  <pre>"D:/OpendTect/inst/bin/win64/Release/od_main.exe" --dataroot "E:/OpendTectData" --survey NorthSea_Jason</pre>
+  <div class="warnbox"><b>启动前检查：</b>若上次异常退出，工区目录可能残留过期 <code>.od_survey.lock</code>（指向已退出 PID），会导致工区被占用无法打开。删除该锁文件后再启动。</div>
+
+  <h3>2.3 进入反演功能</h3>
+  <p>菜单路径：<span class="tag b">Utilities（工具）</span> → <span class="tag b">Geological Interpretation Toolkit（地质解释定制工具包）</span> → <span class="tag o">叠后地震反演（井震标定/低频模型/P阻抗/VpVs）...</span></p>
+  <p>或设置环境变量 <code>OD_GEODEVKIT_INV=1</code> 后启动，插件会自动弹出反演向导（延迟约 2.8 秒）。</p>
+</div>
+
+<!-- 3 数据准备 -->
+<h2 id="data">3 · 数据准备</h2>
+<div class="card">
+  <h3>3.1 三维地震体要求</h3>
+  <ul>
+    <li>必须是<b>三维、时间域（TWT）</b>数据体——插件会过滤掉 2D 体和非时间域体。</li>
+    <li>若数据以毫秒存储，插件会自动除以 1000 转为秒。</li>
+    <li>反演网格的 inline / xline 范围会自动对齐到地震体真实测线网格（步长为 <code>vinls/vcrls</code> 的整数倍）；时间窗过窄或超范围会报错。</li>
+  </ul>
+  <h3>3.2 井数据要求</h3>
+  <p>每口参与反演的井必须具备：</p>
+  <ol>
+    <li><b>井轨迹 Track</b> 与地面坐标</li>
+    <li><b>时深关系 D2T</b>（时间-深度模型）</li>
+    <li><b>波阻抗信息</b>：优先直接读取 AI 曲线；否则用 <code>Vp × Rho</code> 计算。两者都没有会报错并列出可用曲线。</li>
+  </ol>
+  <p>曲线名支持智能匹配（对曲线名 + 助记符分词打分），常见写法均可识别：</p>
+  <div class="tbl-wrap"><table>
+    <tr><th>目标量</th><th>可识别的曲线名关键字</th></tr>
+    <tr><td>AI 阻抗</td><td class="dim">impedance / 阻抗 / AI / imp / acoustic impedance（含 rel / error / diff 的会被排除）</td></tr>
+    <tr><td>Rho 密度</td><td class="dim">density / 密度 / rhob / rho / den / bulk density</td></tr>
+    <tr><td>Vp 纵波速度</td><td class="dim">vp / p-velocity / p-wave / 纵波速度 / pvel（含 impedance / ratio 的会被排除）</td></tr>
+    <tr><td>Vs 横波速度</td><td class="dim">vs / s-velocity / shear / 横波速度 / svel</td></tr>
+  </table></div>
+  <div class="note"><b>单位自动换算：</b>AI 均值 &lt;1e5 且 &gt;1 时自动 ×1000（g/cc·m/s → kg/m³·m/s）；Rho &lt;100 时 ×1000；Vp/Vs &lt;50 时 ×1000。展示量纲为 ×10⁶。</div>
+
+  <h3>3.3 子波（可选）</h3>
+  <p>若不提供外部子波，则使用步骤①井震标定提取的子波。外部 <code>.wvlt</code> 文件放在数据目录的 <code>Seismics</code> 文件夹下，文本格式：</p>
+  <pre>Name: wavelet_name
+Length: 41
+Index First Sample: -20
+Sample Rate: 4
+!
+-7766.9
+5047.6
+33019
+...   （逐行样点值，最多 Length 个）</pre>
+  <p>子波采样率与网格 dt 不同时会自动线性重采样。</p>
+</div>
+
+<!-- 4 工作流 -->
+<h2 id="workflow">4 · 四步工作流程</h2>
+<p>GeoDevInv 遵循与《OpendTect 软件反演部分》一致的四步流程。下面按执行顺序说明每一步的触发按钮、依赖数据与产物。</p>
+<div class="flow">
+  <span class="step">① 井震标定 + 子波提取</span><span class="arr">→</span>
+  <span class="step">② 井控低频模型 (IDW)</span><span class="arr">→</span>
+  <span class="step">③ 反演计算</span><span class="arr">→</span>
+  <span class="step">④ 写回工区 + 导出</span>
+</div>
+<div class="steps">
+  <div class="stepcard">
+    <div class="num">1</div>
+    <div class="body">
+      <h4>井震标定与子波提取 <span class="tag g">反演前必做</span></h4>
+      <p>最小二乘法提取子波 + 时移搜索，生成合成记录并与井旁地震道对比。</p>
+      <p><b>依赖：</b>选中井（含 AI 或 Vp+Rho）、三维时间域地震体、标定窗口。</p>
+      <p><b>产物：</b>子波（长度可调，默认 41 点）、提取时移、主频、合成记录相关系数，存入标定结果对象。</p>
+      <div class="meta">按钮：<code>刷新列表</code> / <code>标定并提取子波</code> · 参数：子波长度 41、时移搜索 ±20、阻尼 0.02</div>
+    </div>
+  </div>
+  <div class="stepcard">
+    <div class="num">2</div>
+    <div class="body">
+      <h4>井控低频模型（Low-Frequency Model）</h4>
+      <p>各井 ln(AI) 高斯平滑后，按 IDW（反距离加权）插值到全网格，形成反演先验趋势。</p>
+      <p><b>依赖：</b>多口井的 AI 曲线（默认全部井参与，可用白/黑名单过滤）。</p>
+      <p><b>产物：</b>全网格低频 AI 趋势体。</p>
+      <div class="meta">按钮：<code>构建井控低频模型</code> · 参数：井曲线平滑 30 ms、IDW 幂次 2.0</div>
+    </div>
+  </div>
+  <div class="stepcard">
+    <div class="num">3</div>
+    <div class="body">
+      <h4>反演计算 <span class="tag p">4 种算法</span></h4>
+      <p>选择算法（FISTA / Wiener / BLI / GeoStat），设定网格与算法参数，执行反演。</p>
+      <p><b>依赖：</b>步骤①的子波；步骤②的趋势（BLI/GeoStat 也可改用工区趋势体，此时步骤②可跳过）。</p>
+      <p><b>产物：</b>AI 阻抗体及残差 / 合成 / 相对 AI 等中间体，附质量指标。</p>
+      <div class="meta">按钮：<code>运行叠后反演</code> · 参数：噪声因子、迭代次数、网格范围、算法专属参数</div>
+    </div>
+  </div>
+  <div class="stepcard">
+    <div class="num">4</div>
+    <div class="body">
+      <h4>成果输出</h4>
+      <p>将反演体写回当前工区（CBVS 格式），或导出 float32 体、PNG 剖面与文本报告。</p>
+      <p><b>依赖：</b>步骤③反演成功（<code>res_.ok</code> 或 <code>geo_.ok</code>）。</p>
+      <div class="meta">按钮：<code>写入当前工区</code> / <code>导出 f32 / 剖面 PNG / 标定图 / 报告...</code></div>
+    </div>
+  </div>
+</div>
+<div class="tip"><b>自动模式下的执行顺序：</b>设置 <code>OD_GEODEVKIT_INV_AUTO</code> 后，插件会顺序执行 ① → ③（BLI/GeoStat 自动带上井控低频趋势）→ 若 <code>INV_WRITE=1</code> 写回工区 → 导出成果 → 保存整窗截图 <code>inv_dialog.png</code> 与机器可读摘要 <code>inv_result.txt</code>。</div>
+</div>
+
+<!-- 5 UI -->
+<h2 id="ui">5 · UI 操作指南</h2>
+<div class="card">
+  <h3>5.1 对话框结构</h3>
+  <p>窗口标题：<span class="dim">叠后地震反演 · 井震标定 / 子波提取 / 低频模型 / FISTA·Wiener·BLI 贝叶斯线性反演</span></p>
+  <p>对话框按四步分为四个分区，右侧为成果预览与流程日志。界面为中文硬编码，不依赖翻译文件。</p>
+
+  <h3>5.2 各分区字段</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>分区</th><th>字段（默认值）</th></tr>
+    <tr><td><b>① 井震标定</b></td><td class="dim">井 · 地震体(3D TWT) · 子波长度(41) · 时移搜索(±20) · 正则化阻尼(0.02) · [刷新列表] [标定并提取子波]</td></tr>
+    <tr><td><b>② 井控低频模型</b></td><td class="dim">井曲线平滑/高斯(30 ms) · IDW 距离幂次(2.0) · [构建井控低频模型]</td></tr>
+    <tr><td><b>③ 反演计算</b></td><td class="dim">反演算法(4项) · 噪声因子 noise_factor(0.06) · FISTA 迭代次数(60，0=Wiener) · Inline 范围 · Xline 范围 · 时间窗(秒 TWT) · [运行反演]</td></tr>
+    <tr><td><b>③B BLI 参数</b></td><td class="dim">输入趋势来源(井控低频模型/工区趋势体) · 工区趋势体 · 子波来源 · AI 标准差(150000) · 垂向相关距离(6 ms) · 地震噪声水平(20%) · 低通滤波趋势 · 保留输入低频 · 输出体(Ip✓/Residual✓/Synthetic✓/相对AI✗)</td></tr>
+    <tr><td><b>③C GeoStat 参数</b></td><td class="dim">垂向变程(6ms) · Inline/Xline 变程(8) · 指数占比(0) · 块金占比(0.05) · 实现数(8) · 随机种子(20261215) · 砂体AI阈值 · 目的层顶/底 · 镶边层 · AI硬约束 · PDF分位数映射 · 相控PDF✓ · 井点克里金✓ · 协模拟属性 · 非线性MCMC · MCMC迭代(12)等</td></tr>
+    <tr><td><b>④ 成果输出</b></td><td class="dim">输出体名称前缀(GeoDevInv) · [写入当前工区] [导出 f32 / PNG / 标定图 / 报告...]</td></tr>
+  </table></div>
+  <div class="note"><b>趋势来源说明：</b>BLI/GeoStat 的"输入趋势来源"可选"井控低频模型（②构建）"或"工区趋势体（3D 时间域 CBVS）"。选后者时无需执行步骤②，直接用工区里已有的 AI 体作为先验趋势。</div>
+
+  <h3>5.3 成果预览</h3>
+  <p>右侧"成果预览"下拉提供 11 项可视化：P 波阻抗 AI 剖面、Vp/Vs 比值剖面、井震标定图、残差/合成/相对 AI 剖面（BLI），以及 GeoStat 的平均 AI / 标准差 / 砂体概率 / 协模拟属性均值与标准差剖面。下方为"流程日志 / 质量报告"文本框，实时输出各步结果与质控指标。</p>
+</div>
+
+<!-- 6 算法 -->
+<h2 id="algorithms">6 · 反演算法详解</h2>
+<p>算法由 UI 下拉或环境变量 <code>OD_GEODEVKIT_INV_ALG</code> 选择，共 4 种：</p>
+<div class="tbl-wrap"><table>
+  <tr><th>算法</th><th>INV_ALG 关键字</th><th>引擎入口</th><th>特点</th></tr>
+  <tr><td><b>FISTA 稀疏脉冲</b></td><td class="dim">未识别值均落入此项（含缺省）</td><td class="dim">runInversion()（niter&gt;0）</td><td class="dim">L1 正则 + 软阈值 + 加速近端梯度，突出薄层与稀疏反射</td></tr>
+  <tr><td><b>频域 Wiener</b></td><td class="dim"><code>wiener</code></td><td class="dim">runInversion()（niter=0）</td><td class="dim">频域维纳滤波正则化，速度快、稳定</td></tr>
+  <tr><td><b>BLI 贝叶斯线性</b></td><td class="dim"><code>bli</code> / <code>bayes</code> / <code>bayesian</code></td><td class="dim">runBayesianInversion()</td><td class="dim">复刻 Jason LTrace Acoustic：高斯垂向先验 + 噪声协方差</td></tr>
+  <tr><td><b>GeoStat 地质统计</b></td><td class="dim"><code>geostat</code> / <code>statmod</code> / <code>gs</code> / <code>gstat</code></td><td class="dim">runGeoStatInversion()</td><td class="dim">复刻 StatMod：变差函数 + 多实现 + 概率体 + 相控</td></tr>
+</table></div>
+<div class="warnbox"><b>关键字陷阱：</b>没有 <code>fista</code> 这个关键字——任何未被识别的字符串（包括拼写错误）都会静默回落到 FISTA。Wiener 必须显式写 <code>wiener</code>。</div>
+
+<h3>6.1 FISTA 稀疏脉冲（L1 正则）</h3>
+<p>褶积模型 <code>d = C·r</code>，C 为子波算子（FFT 实现）。核心是软阈值 + 加速近端梯度：</p>
+<pre><span class="c">// 每次迭代</span>
+grad = Cᵀ(C·y − d);            <span class="c">// 梯度</span>
+z    = y − step·grad;
+xnew = softThreshold(z, step·τ); <span class="c">// L1 软阈值，τ = noise_factor·max|Cᵀd|</span>
+y    = xnew + β·(xnew − r);      <span class="c">// FISTA 加速，β 由 t 递推</span></pre>
+<p>关键参数：<code>noise_factor</code>（默认 0.06）、<code>niter</code>（默认 60）。阻抗由反射系数积分叠加低频模型得到。</p>
+
+<h3>6.2 频域 Wiener 正则化</h3>
+<pre>r(f) = conj(W(f))·d(f) / ( |W(f)|² + ε ),   ε = noise_factor·‖C‖²</pre>
+<p>一步频域反演，速度快，适合作为快速预览或迭代初值。</p>
+
+<h3>6.3 BLI 贝叶斯线性反演（LTrace Acoustic 风格）</h3>
+<div class="card" style="background:var(--panel2)">
+  <p><b>模型：</b><code>d = G·m + e</code>，其中 <code>G = W·D</code>，D 为 0.5·Δ（ln AI 的反射系数算子）。</p>
+  <p><b>先验：</b><code>m = ln(AI) − ln(趋势) ~ N(0, σ_m²·K)</code>，K 为高斯垂向相关核；<code>e ~ N(0, σ_d²·I)</code>，σ_d = 噪声% × 地震标准差。</p>
+  <p><b>后验均值：</b><code>m̂ = σ_m²·K·Gᵀ·(σ_m²·G·K·Gᵀ + σ_d²·I)⁻¹·d</code></p>
+  <p><b>结果：</b><code>AI = 趋势 · exp(m̂)</code>（可选保留输入低频）。</p>
+</div>
+<p>关键参数（均可在 UI 或环境变量设置）：AI 标准差 <code>ai_std</code>（默认 150000）、垂向相关距离 <code>corr_dist_ms</code>（默认 6 ms）、噪声水平 <code>noise_pct</code>（默认 20%）、趋势低通截止 <code>cutoff_hz</code>（默认 8 Hz）。输出 Ip / Residual / Synthetic / RelativeAI 四体及丰富质控指标。</p>
+<div class="note">AI 标准差量纲与趋势体一致。例如 LTrace 在 F3 趋势体（数值约 4.8e6，按 ×1000 存储）上取 150 对应 150000。本实测案例用 200000。</div>
+
+<h3>6.4 GeoStat 地质统计反演（StatMod 风格）</h3>
+<p>线性高斯多实现（v2）流程：3D 可分离 <b>Gaussian + Exponential + Nugget</b> 变差函数先验 → 逐道贝叶斯线性地震条件化 → 井点简单克里金条件化 → 相控 PDF 与再条件化交替 → 多实现统计与 Ranking。可选非线性 MCMC（相翻转 + Metropolis 接受 + 退火）。</p>
+<p>输出：平均 AI / AI 标准差 / P10 / P50 / P90 / 砂体概率 / 最佳实现，协模拟属性（Vp/Density/Vs/VpVs）均值与标准差。目的层外为 NaN。</p>
+</div>
+
+<!-- 7 参数速查 -->
+<h2 id="params">7 · 核心参数速查</h2>
+<div class="card">
+  <h3>7.1 通用参数</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>参数</th><th>环境变量</th><th>默认</th><th>范围</th><th>作用</th></tr>
+    <tr><td>子波长度</td><td class="dim">INV_WLEN</td><td class="dim">41</td><td class="dim">7–151 (step 2)</td><td class="dim">提取子波样点数</td></tr>
+    <tr><td>时移搜索半窗</td><td class="dim">INV_MAXLAG</td><td class="dim">20</td><td class="dim">0–80</td><td class="dim">标定子波时移范围（样点）</td></tr>
+    <tr><td>FISTA 迭代次数</td><td class="dim">INV_NITER</td><td class="dim">60</td><td class="dim">0–500</td><td class="dim">0 = 切到 Wiener</td></tr>
+    <tr><td>最小二乘阻尼</td><td class="dim">INV_DAMP</td><td class="dim">0.02</td><td class="dim">0.0001–1.0</td><td class="dim">子波提取正则化</td></tr>
+    <tr><td>井曲线平滑</td><td class="dim">INV_SMOOTH</td><td class="dim">30 ms</td><td class="dim">0–500</td><td class="dim">ln(AI) 高斯平滑</td></tr>
+    <tr><td>IDW 幂次</td><td class="dim">INV_IDW</td><td class="dim">2.0</td><td class="dim">0.5–6.0</td><td class="dim">低频插值距离权重</td></tr>
+    <tr><td>噪声因子</td><td class="dim">INV_NOISE</td><td class="dim">0.06</td><td class="dim">0–1</td><td class="dim">FISTA/Wiener 用</td></tr>
+    <tr><td>反演网格</td><td class="dim">INV_GRID</td><td class="dim">—</td><td class="dim">8 个数字</td><td class="dim">自动模式必填</td></tr>
+  </table></div>
+  <div class="warnbox"><b>两个"噪声"不要混写：</b><code>INV_NOISE</code>（0–1，默认 0.06）用于 FISTA/Wiener；<code>INV_NOISEPCT</code>（0–100%，默认 20）用于 BLI/GeoStat。</div>
+
+  <h3>7.2 BLI 参数</h3>
+  <div class="kv">
+    <span class="k">AI 标准差</span><span class="v">INV_AISTD · 默认 150000 · 实测 200000</span>
+    <span class="k">垂向相关距离</span><span class="v">INV_CORRDIST · 默认 6 ms</span>
+    <span class="k">地震噪声水平</span><span class="v">INV_NOISEPCT · 默认 20%</span>
+    <span class="k">趋势低通截止</span><span class="v">INV_CUTOFF · 默认 8 Hz</span>
+    <span class="k">滤波/保留低频</span><span class="v">INV_FILTER / INV_PRESERVE · "1" 开启，默认关</span>
+  </div>
+
+  <h3>7.3 INV_GRID 格式</h3>
+  <p>8 个数字，三段用逗号分隔：<code>inl0:inl1:inlstep, crl0:crl1:crlstep, t0:t1</code></p>
+  <div class="codehead"><span>示例（North_Sea 实测）</span><span></span></div>
+  <pre><span class="v">1:220:1,1:370:1,2.2:2.952</span></pre>
+  <p class="dim">→ inline 1..220 步长 1，xline 1..370 步长 1，时间窗 2.2–2.952 秒。</p>
+</div>
+
+<!-- 8 环境变量 -->
+<h2 id="envvars">8 · 环境变量速查表</h2>
+<div class="card">
+  <p>所有环境变量以 <code>OD_GEODEVKIT_</code> 开头，通过 <code>qgetenv</code> 读取。下表为反演相关完整清单。</p>
+  <h3>8.1 启动与输入选择</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>变量（省略前缀 OD_GEODEVKIT_）</th><th>用途</th><th>取值 / 回退</th></tr>
+    <tr><td><code>INV</code></td><td class="dim">启动后自动弹出反演向导</td><td class="dim">"1"；不设置则不弹窗</td></tr>
+    <tr><td><code>INV_AUTO</code></td><td class="dim">自动跑完整流程并写 inv_result.txt</td><td class="dim">输出目录路径</td></tr>
+    <tr><td><code>INV_WELL</code></td><td class="dim">预选井名（子串匹配）</td><td class="dim">回退到已选/第 1 口井</td></tr>
+    <tr><td><code>INV_SEIS</code></td><td class="dim">预选三维地震体</td><td class="dim">优先含 Original/Seismics，否则第 1 个</td></tr>
+    <tr><td><code>INV_TREND</code></td><td class="dim">BLI/GeoStat 趋势来源</td><td class="dim">"well" 或趋势体名称</td></tr>
+    <tr><td><code>INV_WVLT</code></td><td class="dim">子波 .wvlt 文件</td><td class="dim">默认 "标定提取的子波（①）"</td></tr>
+    <tr><td><code>INV_LF_WELLS</code></td><td class="dim">低频模型井白名单</td><td class="dim">逗号分隔；空=全部井</td></tr>
+    <tr><td><code>INV_LF_EXCLUDE</code></td><td class="dim">低频模型井黑名单</td><td class="dim">同上</td></tr>
+  </table></div>
+
+  <h3>8.2 数值 / 算法 / 输出</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>变量</th><th>用途</th><th>默认</th></tr>
+    <tr><td><code>INV_ALG</code></td><td class="dim">算法选择</td><td class="dim">FISTA（未识别值）</td></tr>
+    <tr><td><code>INV_PREFIX</code></td><td class="dim">写回体名称前缀</td><td class="dim">GeoDevInv</td></tr>
+    <tr><td><code>INV_OUT</code></td><td class="dim">输出体勾选</td><td class="dim">ip/res/syn（rel 默认关）</td></tr>
+    <tr><td><code>INV_WRITE</code></td><td class="dim">自动流程写回工区</td><td class="dim">"1" 写</td></tr>
+    <tr><td><code>INV_AISTD</code> / <code>INV_CORRDIST</code> / <code>INV_NOISEPCT</code></td><td class="dim">BLI：AI 标准差 / 相关距离 / 噪声%</td><td class="dim">150000 / 6 / 20</td></tr>
+    <tr><td><code>INV_CUTOFF</code> / <code>INV_FILTER</code> / <code>INV_PRESERVE</code></td><td class="dim">BLI：截止频率 / 滤波 / 保留低频</td><td class="dim">8 / 关 / 关</td></tr>
+  </table></div>
+
+  <h3>8.3 GeoStat 参数（前缀 INV_GS_）</h3>
+  <div class="tbl-wrap"><table>
+    <tr><th>变量</th><th>含义</th><th>默认</th><th>变量</th><th>含义</th><th>默认</th></tr>
+    <tr><td class="dim">GS_VRANGE</td><td class="dim">垂向变程 ms</td><td class="dim">6</td><td class="dim">GS_NREAL</td><td class="dim">实现数</td><td class="dim">8</td></tr>
+    <tr><td class="dim">GS_INLRANGE</td><td class="dim">Inline 变程</td><td class="dim">8</td><td class="dim">GS_SEED</td><td class="dim">随机种子</td><td class="dim">20261215</td></tr>
+    <tr><td class="dim">GS_CRLRANGE</td><td class="dim">Xline 变程</td><td class="dim">8</td><td class="dim">GS_SANDCUT</td><td class="dim">砂体 AI 阈值</td><td class="dim">0(自动)</td></tr>
+    <tr><td class="dim">GS_EXPF</td><td class="dim">指数占比</td><td class="dim">0</td><td class="dim">GS_TOP / GS_BASE</td><td class="dim">目的层顶/底 ms</td><td class="dim">0 / 0</td></tr>
+    <tr><td class="dim">GS_NUGGET</td><td class="dim">块金占比</td><td class="dim">0.05</td><td class="dim">GS_AIMIN / GS_AIMAX</td><td class="dim">AI 硬约束</td><td class="dim">0(关)</td></tr>
+    <tr><td class="dim">GS_PDF / GS_COND</td><td class="dim">分位数映射 / 井点克里金</td><td class="dim">开 / 开</td><td class="dim">GS_PHASE / GS_PROP</td><td class="dim">相控 PDF / 协模拟属性</td><td class="dim">开 / 关</td></tr>
+    <tr><td class="dim">GS_MCMC</td><td class="dim">非线性 MCMC</td><td class="dim">关</td><td class="dim">GS_MC_ITERS</td><td class="dim">退火迭代</td><td class="dim">12</td></tr>
+    <tr><td class="dim">GS_PADTOP / GS_PADBASE</td><td class="dim">上/下镶边层 ms</td><td class="dim">0 / 0</td><td class="dim">GS_LAYERS</td><td class="dim">多分层覆盖</td><td class="dim">—</td></tr>
+  </table></div>
+  <div class="note"><b>其它非反演环境变量：</b>插件还提供 FWI（全波形反演）、FOMO（正演）、VELMODEL（绘图建模）、RADAR、工作台数据导入等功能的 <code>OD_GEODEVKIT_*</code> 变量，本手册聚焦反演，不在此展开。</div>
+</div>
+
+<!-- 9 自动模式 -->
+<h2 id="auto">9 · 自动验收模式</h2>
+<div class="card">
+  <h3>9.1 原理</h3>
+  <p>设置 <code>OD_GEODEVKIT_INV_AUTO=&lt;输出目录&gt;</code> 后，OpendTect 启动即自动完成标定 → 反演 → 导出，并写出机器可读摘要 <code>inv_result.txt</code>（key=value 格式），非常适合批量作业与结果自动质控。</p>
+  <div class="warnbox"><b>自动模式必填项：</b>UI 网格字段默认为空，因此自动模式下 <code>INV_GRID</code> 实际必填，否则网格解析失败、流程中断。</div>
+
+  <h3>9.2 完整脚本示例（North_Sea 实测）</h3>
+  <p>以下为本机真实运行的 <code>run_opendtect_inv.bat</code>（BLI 算法，井 B，完整网格）：</p>
+  <div class="codehead"><span>run_opendtect_inv.bat</span><span>GBK 编码</span></div>
+  <pre><span class="c">@echo off</span>
+<span class="k">set</span> <span class="f">VC</span>=E:/VS2022/VC/Tools/MSVC/14.44.35207
+<span class="k">set</span> <span class="f">KIT</span>=C:/Program Files (x86)/Windows Kits/10
+<span class="k">set</span> <span class="f">SDKVER</span>=10.0.22621.0
+<span class="k">set</span> <span class="f">COND</span>=D:/OpendTect/.pixi/envs/default/Library
+<span class="k">set</span> <span class="f">PATH</span>=%VC%\bin\Hostx64\x64;%KIT%\bin\%SDKVER%\x64;%COND%\bin;%PATH%
+<span class="k">set</span> <span class="f">QT_QPA_PLATFORM_PLUGIN_PATH</span>=%COND%\lib\qt6\plugins\platforms
+<span class="k">set</span> <span class="f">QT_PLUGIN_PATH</span>=%COND%\lib\qt6\plugins
+<span class="k">set</span> <span class="f">DTECT_DATA</span>=E:/OpendTectData
+
+<span class="c">rem ---- GeoDevInv 自动反演 ----</span>
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV</span>=1
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_AUTO</span>=E:/AI/workbuddy/.../inversion_compare/opendtect_bli
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_WELL</span>=B
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_SEIS</span>=NorthSea_Seismic_Clean
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_ALG</span>=bli
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_GRID</span>=1:220:1,1:370:1,2.2:2.952
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_NITER</span>=60
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_AISTD</span>=200000
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_CORRDIST</span>=6
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_NOISEPCT</span>=20
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_PREFIX</span>=ODT_NS_BLI
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_OUT</span>=ip,res,syn,rel
+<span class="k">set</span> <span class="f">OD_GEODEVKIT_INV_WRITE</span>=1
+
+<span class="k">cd</span> /d D:/OpendTect
+<span class="f">"D:/OpendTect/inst/bin/win64/Release/od_main.exe"</span> --dataroot "E:/OpendTectData" --survey NorthSea_Jason</pre>
+
+  <h3>9.3 运行产出</h3>
+  <ul>
+    <li><code>inv_result.txt</code>：机器可读摘要，含 <code>tie_ok / tie_corr / tie_wavelet / lf_ok / inv_alg / inv_ai_min,max / bli_* / gs_*</code> 等键</li>
+    <li><code>inv_report.txt</code>：人类可读的质量报告</li>
+    <li><code>inv_dialog.png</code>：整窗截图，作为运行证据</li>
+    <li>f32 体 + PNG 剖面（详见第 10 节）</li>
+  </ul>
+  <div class="tip"><b>进程保活提示：</b>在受管理的终端环境中，工具调用结束时可能清理派生的子进程树，导致 OpendTect / Jason 等 GUI 被关闭。若需长期驻留，请用长驻 shell 保持，或由用户在桌面手动启动。</div>
+</div>
+
+<!-- 10 输出 -->
+<h2 id="output">10 · 成果输出与格式</h2>
+<div class="card">
+  <h3>10.1 写回工区的 CBVS 体</h3>
+  <p>体名以 <code>INV_PREFIX</code>（默认 GeoDevInv）为前缀，写入为时间域 CBVS，元数据标记 <code>GeoDevKit.Source / Type</code>，道序 <b>inline 外层、crossline 内层，每道 z 连续</b>，写后自动读回校验。</p>
+  <div class="tbl-wrap"><table>
+    <tr><th>算法路径</th><th>写回体名（&lt;前缀&gt;=ODT_NS_BLI 时）</th></tr>
+    <tr><td>FISTA / Wiener</td><td class="dim">&lt;前缀&gt;_AI、&lt;前缀&gt;_VpVs</td></tr>
+    <tr><td>BLI</td><td class="dim">&lt;前缀&gt;_Ip、_Residual、_Synthetic、_RelativeAI</td></tr>
+    <tr><td>GeoStat</td><td class="dim">&lt;前缀&gt;_GeoStat_MeanAI / _StdAI / _P10 / _P50 / _P90 / _SandProb / _BestAI（+属性体）</td></tr>
+  </table></div>
+
+  <h3>10.2 导出的文件</h3>
+  <p><b>f32 文件：</b>原始 float32，<b>无文件头</b>，道序同上。GeoStat 目的层外为 NaN。</p>
+  <div class="tbl-wrap"><table>
+    <tr><th>路径</th><th>f32 文件</th><th>PNG 剖面</th></tr>
+    <tr><td>FISTA/Wiener</td><td class="dim">inv_ai.f32 · inv_vpvs.f32</td><td class="dim">inv_ai_section.png · inv_vpvs_section.png · inv_welltie.png</td></tr>
+    <tr><td>BLI</td><td class="dim">inv_ai.f32 · inv_residual.f32 · inv_synthetic.f32 · inv_relai.f32</td><td class="dim">对应 4 张 *_section.png + inv_welltie.png</td></tr>
+    <tr><td>GeoStat</td><td class="dim">geostat_mean_ai/std_ai/p10/p50/p90/sandprob/best_ai.f32 …</td><td class="dim">geostat_mean/std/sandprob/p50_section.png …</td></tr>
+  </table></div>
+  <p>网格信息写在 <code>inv_report.txt</code> 尾部：<code>inline 1..220 step 1 · xline 1..370 step 1 · t0=2.2s · dt=0.004s · nz=189</code>。</p>
+  <div class="note"><b>数据树刷新：</b>写回的 CBVS 体有时不会立即出现在数据树中。可在"管理 3D 地震数据"里查看，或重启 OpendTect 后可见。</div>
+</div>
+
+<!-- 11 案例 -->
+<h2 id="case">11 · North_Sea 实测案例</h2>
+<div class="card">
+  <p>用同一份 North_Sea 真实数据（Jason 833 MB SEG-Y 导入），在 OpendTect + GeoDevKit 上完成 BLI 反演，参数与质量指标如下。</p>
+  <h3>11.1 关键参数</h3>
+  <div class="kv">
+    <span class="k">井 / 地震体</span><span class="v">B / NorthSea_Seismic_Clean</span>
+    <span class="k">算法</span><span class="v">BLI（bli）</span>
+    <span class="k">网格</span><span class="v">1:220:1, 1:370:1, 2.2:2.952 → 220×370×189 = 81,400 道</span>
+    <span class="k">AI 标准差 / 相关距离 / 噪声</span><span class="v">200000 / 6 ms / 20%</span>
+    <span class="k">趋势 / 子波</span><span class="v">6 口井井控低频模型 / 标定提取 41 点子波</span>
+    <span class="k">耗时</span><span class="v">86.5 s</span>
+  </div>
+
+  <h3>11.2 四步结果</h3>
+  <ul>
+    <li><b>① 井震标定：</b>窗口 2.316–2.868 s，41 点子波，主频 27.8 Hz，时移 68 ms，合成相关 <span class="ok">0.7777</span></li>
+    <li><b>② 低频模型：</b>6 口井 ln(AI) 平滑 + IDW(幂次2)，背景 AI 约 3.7e6–8.9e6</li>
+    <li><b>③ BLI 反演：</b>σ_m=0.031，噪声 20%，全网格 81,400 道</li>
+    <li><b>④ 成果：</b>写回 Ip / Residual / Synthetic / RelativeAI 四个 CBVS 体，导出 f32 + PNG</li>
+  </ul>
+
+  <h3>11.3 质量指标</h3>
+  <div class="grid4">
+    <div class="metric"><div class="val g">0.778</div><div class="lab">井震标定相关</div></div>
+    <div class="metric"><div class="val g">0.917</div><div class="lab">合成-地震逐道相关</div></div>
+    <div class="metric"><div class="val g">0.752</div><div class="lab">井点 AI 相关</div></div>
+    <div class="metric"><div class="val o">10.42%</div><div class="lab">井点相对 RMSE</div></div>
+    <div class="metric"><div class="val">6.44e6</div><div class="lab">平均 AI (kg/m³·m/s)</div></div>
+    <div class="metric"><div class="val">71.2%</div><div class="lab">合成/地震 RMS</div></div>
+    <div class="metric"><div class="val o">44.6%</div><div class="lab">残差/地震 RMS</div></div>
+    <div class="metric"><div class="val">81,400</div><div class="lab">反演道数</div></div>
+  </div>
+
+  <h3>11.4 成果截图</h3>
+  <div class="grid2">
+    <figure><img src="inversion_compare/opendtect_bli/inv_ai_section.png" alt="AI 剖面"><figcaption>BLI 反演 P 波阻抗剖面</figcaption></figure>
+    <figure><img src="inversion_compare/opendtect_bli/inv_welltie.png" alt="井震标定"><figcaption>井震标定：测井 / 合成记录 / 子波</figcaption></figure>
+  </div>
+  <div class="note">完整的 OpendTect vs Jason 对比报告见同目录 <code>NorthSea_inversion_comparison.html</code>。</div>
+</div>
+
+<!-- 12 FAQ -->
+<h2 id="faq">12 · 常见问题与易错点</h2>
+<div class="card">
+  <ol>
+    <li><b>算法没生效？</b> <code>INV_ALG</code> 没有 <code>fista</code> 关键字，拼错会静默回落到 FISTA；Wiener 必须写 <code>wiener</code>。</li>
+    <li><b>噪声参数不生效？</b> 区分 <code>INV_NOISE</code>（FISTA/Wiener，0–1）与 <code>INV_NOISEPCT</code>（BLI/GeoStat，0–100%）。</li>
+    <li><b>自动模式中途停止？</b> 检查 <code>INV_GRID</code> 是否填写（8 个数字），以及标定是否成功——标定失败会终止后续步骤。</li>
+    <li><b>杆井曲线选择错误？</b> 曲线名含 rel/error/diff 会被排除；Vp 含 impedance/ratio 会被排除。必要时改名或核对助记符。</li>
+    <li><b>写回的体看不到？</b> 数据树可能不即时刷新，去"管理 3D 地震数据"查看或重启 OpendTect。</li>
+    <li><b>GeoStat 保留低频无效？</b> <code>INV_PRESERVE</code> 仅在 BLI 路径生效，GeoStat 路径源码明确忽略。</li>
+    <li><b>时间窗报错？</b> 时间窗需落在地震体范围内且足够宽，插件会对齐到真实测线网格（步长为 vinls/vcrls 整数倍）。</li>
+    <li><b>工区打不开？</b> 删除过期的 <code>.od_survey.lock</code>（指向已退出 PID）。</li>
+    <li><b>GeoStat 变程默认值不一致？</b> UI/环境变量路径实际使用 6 ms，与结构体默认 20 ms 不同——以 UI 值为准。</li>
+    <li><b>中文界面缺失？</b> 反演对话框中文为源码硬编码，翻译文件 <code>geodevkit_zh_CN.ts</code> 不含该对话框条目，属正常现象。</li>
+  </ol>
+</div>
+
+<footer>
+  OpendTect v8.1 + GeoDevKit 叠后反演操作手册 · 基于插件源码、运行脚本与实测报告编写<br>
+  配套成果：NorthSea_inversion_comparison.html · inversion_compare/opendtect_bli/ · 生成日期 2026-12-16
+</footer>
+
+</main>
+</div>
+
+<div class="backtop" onclick="window.scrollTo({top:0,behavior:'smooth'})">↑ 顶部</div>
+
+<script>
+  // scroll spy for sidebar
+  const links=[...document.querySelectorAll('#nav a')];
+  const sections=links.map(a=>document.querySelector(a.getAttribute('href'))).filter(Boolean);
+  const obs=new IntersectionObserver((entries)=>{
+    entries.forEach(e=>{ if(e.isIntersecting){ links.forEach(l=>l.classList.remove('active'));
+      const a=links.find(l=>l.getAttribute('href')==='#'+e.target.id); if(a)a.classList.add('active'); }});
+  },{rootMargin:'-10% 0px -80% 0px'});
+  sections.forEach(s=>obs.observe(s));
+</script>
+</body>
+</html>
