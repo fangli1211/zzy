@@ -1153,6 +1153,16 @@ void uiGeoDevKitInvDlg::runTie()
     busy_ = true;
     QApplication::setOverrideCursor( Qt::WaitCursor );
     QApplication::processEvents();
+    // P1: 限制标定上限到高信噪比段（环境变量 OD_GEODEVKIT_INV_TIETMAX，秒）
+    {
+	const QByteArray te = qgetenv( "OD_GEODEVKIT_INV_TIETMAX" );
+	if ( !te.isEmpty() )
+	{
+	    bool okv = false;
+	    const double tv = te.toDouble( &okv );
+	    if ( okv && tv>z0 && tv<z1 ) z1 = tv;
+	}
+    }
     QString rep;
     const bool ok = GeoDevInv::buildWellTie( well, key,
 			(float)z0, (float)z1,

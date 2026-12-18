@@ -1,0 +1,74 @@
+well=W1
+seis=Amberjack_Seismic
+seis_key=100010.58
+tie_ok=1
+tie_corr=0.31680652
+tie_shift_ms=-10
+tie_peak_freq=30.273436
+tie_wavelet_len=41
+tie_nz=1285
+tie_dt=0.0020000001
+tie_logs=AI=AI; Rho=Density; Vp=Vp
+tie_wavelet=-1.619884,-3.38324,-4.061769,-3.07703,-0.8490707,2.073665,4.270715,4.485444,2.111156,-2.721647,-8.593064,-13.99181,-17.42029,-17.99279,-15.75051,-12.09714,-8.728089,-7.067011,-6.86508,-6.52819,-4.354605,0.05777419,5.413611,9.687775,11.32383,9.981579,6.083907,0.1067835,-6.72488,-12.90767,-16.30443,-15.79292,-11.74344,-6.277802,-1.263932,2.523422,5.037194,6.423481,6.89219,5.860965,3.638993
+lf_ok=1
+lf_lnai_min=16.15855
+lf_lnai_max=16.784853
+lf_vpvs_min=1.73
+lf_vpvs_max=1.73
+inv_ok=1
+geostat_ok=0
+inv_alg=FISTA 稀疏脉冲 (L1 + soft-threshold, 120 次迭代)
+inv_is_bli=0
+inv_ninl=166
+inv_ncrl=265
+inv_ntr=43990
+inv_nz=1001
+inv_t0=0.5
+inv_dt=0.0020000001
+inv_ai_min=4729650.5
+inv_ai_max=38948628
+inv_ai_mean=14924053
+inv_ratio_min=1.73
+inv_ratio_max=1.73
+inv_well_corr=0.56307589
+inv_well_rmse=19.846355
+inv_well_n=802
+inv_elapsed_s=1089.377
+write_report=已写入 AI 体：ODT_AJ_W1_FISTA_AI  (100010.69) | 已写入 Vp/Vs 体：ODT_AJ_W1_FISTA_VpVs  (100010.70) | 
+export_report=f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_ai.f32 (44033990 floats) | f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_vpvs.f32 (44033990 floats) | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_ai_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_vpvs_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_welltie.png | report: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_FISTA/inv_report.txt
+--- tie report ---
+井震标定结果
+  井：W1  (inline=2244, xline=6187, x=1025828.3, y=10479297.0)
+  地震体：100010.58
+  测井曲线：AI=AI, Rho=Density, Vp=Vp
+  标定窗口：0.896 ~ 3.464 s，dt=2.00 ms，1285 样点
+  子波长度：41 点，时移搜索 ±20 样点，阻尼 0.0200
+  提取时移：-10.00 ms，主频：30.3 Hz
+  合成记录相关系数：0.3168（1285 样点有效）
+  子波样点：-1.6199, -3.3832, -4.0618, -3.077, -0.84907, 2.0737, 4.2707, 4.4854, 2.1112, -2.7216, -8.5931, -13.992, -17.42, -17.993, -15.751, -12.097, -8.7281, -7.067, -6.8651, -6.5282, -4.3546, 0.057774, 5.4136, 9.6878, 11.324, 9.9816, 6.0839, 0.10678, -6.7249, -12.908, -16.304, -15.793, -11.743, -6.2778, -1.2639, 2.5234, 5.0372, 6.4235, 6.8922, 5.861, 3.639
+
+--- low-frequency report ---
+井控低频模型
+  网格：inline 2171..2336 step 1 (166)，xline 6005..6269 step 1 (265)，z 1001 样点，dt=2.00 ms
+  参与井 (5)：W1 (inl=2244, crl=6187), W2 (inl=2216, crl=6156), W3 (inl=2261, crl=6101), W4 (inl=2280, crl=6190), W5 (inl=2266, crl=6147)
+    W1: 平均 AI 13.402e6, Vp/Vs 1.730~1.730, 曲线[AI=AI, Rho=Density, Vp=Vp]
+    W2: 平均 AI 14.123e6, Vp/Vs 1.730~1.730, 曲线[AI=AI, Rho=Density, Vp=Vp]
+    W3: 平均 AI 15.954e6, Vp/Vs 1.730~1.730, 曲线[AI=AI, Rho=Density, Vp=Vp]
+    W4: 平均 AI 16.018e6, Vp/Vs 1.730~1.730, 曲线[AI=AI, Rho=Density, Vp=Vp]
+    W5: 平均 AI 15.376e6, Vp/Vs 1.730~1.730, 曲线[AI=AI, Rho=Density, Vp=Vp]
+  平滑：30.0 ms（高斯），IDW 幂次：2.00
+  背景 ln(AI) 范围：16.159 ~ 16.785（AI约 10.413e6 ~ 19.479e6）
+  背景 Vp/Vs 范围：1.730 ~ 1.730
+  耗时：0.92 s
+
+--- inversion report ---
+叠后反演结果
+  算法：FISTA 稀疏脉冲 (L1 + soft-threshold, 120 次迭代)
+  参数：subwave=41 点，子波时移 -5 样点，noise_factor=0.050，niter=120
+  网格：inline 2171..2336 step 1 (166)，xline 6005..6269 step 1 (265)，z 1001 样点 dt=2.00 ms，共 43990 道
+  处理道数：43990（缺失道用低频补 0）
+  P 波阻抗 AI：min 4.730e6，max 38.949e6，mean 14.924e6
+  Vp/Vs 比值：min 1.730，max 1.730
+  井点质控：井位 (2244,6187) 独立反演一道，与测井 AI 相关系数 0.5631，相对 RMSE 19.85%，802 样点
+  耗时：1089.38 s
+

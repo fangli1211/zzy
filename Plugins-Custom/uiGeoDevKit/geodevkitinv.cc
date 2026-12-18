@@ -22,6 +22,9 @@ ________________________________________________________________________
 ________________________________________________________________________
 -*/
 
+#include <QFile>
+#include <QTextStream>
+
 #include "geodevkitinv.h"
 
 #include "uigeodevkitmod.h"
@@ -1204,29 +1207,46 @@ bool GeoDevInv::buildWellTie( const QString& wellname, const QString& seikey,
 	report = QStringLiteral("无法打开地震体读取器");
 	return false;
     }
+    // P1: 井旁多道平均（对标 Jason 的 7 道井旁平均，降噪提高标定相关）
+    // 环境变量 OD_GEODEVKIT_INV_TIE_NTR 控制参与平均的道数(奇数,默认1=单道兼容)。
+    // 以井位为中心取 radius=(NTR-1)/2 个 bin 邻域内的所有有效道做算术平均。
+    int ntie = 1;
+    {
+	const QByteArray ev = qgetenv( "OD_GEODEVKIT_INV_TIE_NTR" );
+	if ( !ev.isEmpty() )
+	{
+	    bool ok = false;
+	    const int v = ev.toInt( &ok );
+	    if ( ok && v>=1 ) ntie = ( v%2==1 ) ? v : v+1;
+	}
+    }
+    const int rad = (ntie-1)/2;
     std::vector<float> seis( nz, 0.f );
-    bool found = false;
+    int nfound = 0;
     {
 	SeisTrc trc;
 	while ( rdr.get(trc) )
 	{
 	    const BinID bid = trc.info().binID();
-	    if ( bid.inl()!=wa.inl || bid.crl()!=wa.crl )
+	    if ( abs(bid.inl()-wa.inl)>rad*inls || abs(bid.crl()-wa.crl)>rad*crls )
 		continue;
 	    const double st = trc.info().sampling_.start_;
 	    const double sdt = trc.info().sampling_.step_;
 	    for ( int k=0; k<nz; k++ )
-		seis[k] = sampleTrcAt( trc, tstart+k*dt, st, sdt );
-	    found = true;
-	    break;
+		seis[k] += (float)sampleTrcAt( trc, tstart+k*dt, st, sdt );
+	    nfound++;
 	}
     }
-    if ( !found )
+    if ( !nfound )
     {
 	report = QStringLiteral("地震体中找不到井位 (inline=%1, xline=%2) 的地震道")
 		.arg( wa.inl ).arg( wa.crl );
 	return false;
     }
+    for ( int k=0; k<nz; k++ )
+	seis[k] /= (float)nfound;
+    report = QStringLiteral("井旁道：以 (%1,%2) 为中心平均 %3 道 (半径 %4 bin)")
+	    .arg( wa.inl ).arg( wa.crl ).arg( nfound ).arg( rad );
     prof.seis = seis;
 
     //---- 子波提取：时移搜索 + 正则化最小二乘 ------------------------
@@ -1340,6 +1360,30 @@ bool GeoDevInv::buildWellTie( const QString& wellname, const QString& seikey,
     prof.syn = synFull;
     prof.corr = (float)bestCorr;
     prof.shift_ms = (float)((double)bestShift*dt*1000.0);
+
+    // P1 诊断：dump 标定信号供离线分析（time/seis/refl/syn/wavelet）
+    {
+	const QByteArray dumpDir = qgetenv( "OD_GEODEVKIT_INV_TIE_DUMP" );
+	if ( !dumpDir.isEmpty() )
+	{
+	    const QString base = QString::fromLocal8Bit( dumpDir.constData() )
+			       + QStringLiteral("/tie_dump_") + wellname;
+	    auto dumpVec = [&base]( const char* suffix, const std::vector<float>& v )
+	    {
+		QFile f( QString(base) + QString::fromLatin1(suffix) );
+		if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
+		{
+		    QTextStream ts(&f);
+		    for ( float x : v ) ts << QString::number(x,'g',8) << "\n";
+		}
+	    };
+	    dumpVec( "_time.txt", prof.time );
+	    dumpVec( "_seis.txt", prof.seis );
+	    dumpVec( "_refl.txt", prof.refl );
+	    dumpVec( "_syn.txt",  prof.syn );
+	    dumpVec( "_wavelet.txt", bestW );
+	}
+    }
 
     // 子波主频（零填充 FFT 幅度谱）
     {

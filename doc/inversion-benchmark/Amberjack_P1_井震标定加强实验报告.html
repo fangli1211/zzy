@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P1 井震标定加强实验报告</title>
+<style>
+  :root{
+    --bg:#f5f7fa; --panel:#ffffff; --ink:#1f2937; --muted:#64748b;
+    --line:#e2e8f0; --brand:#2563eb; --brand2:#0f766e; --warn:#b45309;
+    --odt:#2563eb; --jason:#7c3aed; --good:#15803d; --bad:#b91c1c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.65}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:24px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:960px}
+  .grid{display:grid;gap:16px}
+  .grid.cols-2{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}
+  .card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .card.bad{border-left:4px solid var(--bad)}
+  .kpi{font-size:26px;font-weight:700;line-height:1.2;margin:4px 0}
+  .kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}
+  tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}
+  .down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.blue{background:#dbeafe;color:#1e40af}
+  .tag.green{background:#dcfce7;color:#166534}
+  .tag.amber{background:#fef3c7;color:#92400e}
+  .tag.red{background:#fee2e2;color:#991b1b}
+  figure{margin:18px 0}
+  figure img{max-width:100%;border:1px solid var(--line);border-radius:12px;background:#fff}
+  figcaption{font-size:12px;color:var(--muted);margin-top:7px}
+  .note{background:#eff6ff;border-left:4px solid var(--brand);padding:12px 16px;border-radius:8px;margin:14px 0;font-size:13px}
+  .warnbox{background:#fffbeb;border-left:4px solid var(--warn);padding:12px 16px;border-radius:8px;margin:14px 0;font-size:13px}
+  .okbox{background:#f0fdf4;border-left:4px solid var(--good);padding:12px 16px;border-radius:8px;margin:14px 0;font-size:13px}
+  .bar{height:14px;background:#e2e8f0;border-radius:999px;overflow:hidden;margin:6px 0 12px;position:relative}
+  .bar i{display:block;height:100%;border-radius:999px}
+  .bar span{position:absolute;right:8px;top:0;font-size:11px;line-height:14px;color:#334155;font-weight:600}
+  .foot{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+  @media(max-width:1000px){.wrap{grid-template-columns:1fr}aside{position:static;height:auto}.grid.cols-2,.grid.cols-3,.grid.cols-4{grid-template-columns:1fr}main{padding:24px 20px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P1<br>井震标定加强实验</h1>
+  <div class="sub">GeoDevKit v1 · 2026-12-18 · W1 井</div>
+  <nav>
+    <a href="#summary">① 执行摘要</a>
+    <a href="#diag">② 根因诊断</a>
+    <a href="#matrix">③ 实验矩阵</a>
+    <a href="#result">④ 定量结果</a>
+    <a href="#code">⑤ 工程改动</a>
+    <a href="#conclusion">⑥ 结论与建议</a>
+    <a href="#boundary">⑦ 边界与局限</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P1 · 井震标定（Well-Tie）加强</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">本轮针对自研 GeoDevKit BLI 反演最大的短板——井震标定相关系数仅 <b>0.317</b>——做了系统诊断与五项对照实验。核心结论：<b>标定相关低的主因不是算法，而是输入数据质量</b>：井的时深模型（D2T）用声波 DT 纯积分，深层相对 Jason 权威时深累积偏大约 60–90 ms；且井旁只取单道、深层地震能量极弱。经改进，标定相关最高提升至 <b>0.416（+31%）</b>，反演体逐道相关提升至 <b>0.844</b>，但受数据本身信噪比限制，未能达到 0.7 目标。</p>
+
+<div class="grid cols-4">
+  <div class="card good"><div class="label">标定相关 tie_corr</div><div class="kpi">0.317 <span style="font-size:14px">→</span> 0.416</div><div class="label up">+31% · P1final</div></div>
+  <div class="card good"><div class="label">逐道相关 trace_corr</div><div class="kpi">0.807 → 0.844</div><div class="label up">反演更忠实地震</div></div>
+  <div class="card warn"><div class="label">井控相关 well_corr</div><div class="kpi">0.860 → 0.821</div><div class="label" style="color:var(--warn)">参照系变化 · 略降</div></div>
+  <div class="card bad"><div class="label">目标 0.7 达成</div><div class="kpi">未达成</div><div class="label">受限于数据信噪比</div></div>
+</div>
+
+<div class="note"><b>一句话结论：</b>算法侧已把能改的都改到位（多道平均、D2T 校正、标定窗优化），标定相关提升 31%；再往上走必须换更好的井震数据（用 checkshot 完整标定、7 道以上的真实井旁道集），而不是继续调算法参数。</div>
+
+<h2 id="diag">② 根因诊断</h2>
+<p>不盲目改代码。先加了一个诊断输出（环境变量 <code>OD_GEODEVKIT_INV_TIE_DUMP</code>），把标定用的井旁道、反射系数、合成记录、子波导出为文本，用 Python 离线做互相关分析，定位真正的瓶颈。</p>
+
+<h3>发现 1：全局时移不是问题</h3>
+<p>对合成记录与井旁道做 −80…+80 ms 全局时移扫描，相关峰值落在 <b>0 ms</b>。这解释了为什么实验 P1a（把时移搜索范围从 ±40 ms 扩大到 ±80 ms）结果逐位不变——最优解本来就在 0 附近，不是搜索范围卡住了。</p>
+
+<h3>发现 2：深层 D2T 系统性漂移（核心根因）</h3>
+<p>用 300 样点滑动窗逐段求局部最优时移，得到清晰的分段模式：</p>
+<table>
+<thead><tr><th>时间窗</th><th>局部最优时移</th><th>相关@最优</th><th>解读</th></tr></thead>
+<tbody>
+<tr><td>1.2–1.7 s</td><td>0 ms</td><td>0.42–0.54</td><td><span class="tag green">浅层准确</span>无需校正</td></tr>
+<tr><td>1.8–2.2 s</td><td>约 −90 ms</td><td>0.38–0.62</td><td><span class="tag amber">深层漂移</span>合成记录滞后，需提前</td></tr>
+<tr><td>2.3 s 以后</td><td>不稳定</td><td>&lt;0.30</td><td><span class="tag red">噪声主导</span>地震能量弱</td></tr>
+</tbody>
+</table>
+<p>用 Jason 时深对齐井（<code>OCS-G_05825_1.wll</code>）修改历史里的权威锚点核对，方向完全一致：</p>
+<table>
+<thead><tr><th>深度</th><th>我们（声波积分）</th><th>Jason 权威</th><th>偏差</th></tr></thead>
+<tbody>
+<tr><td>5322 ft</td><td>1861 ms</td><td>1802 ms</td><td class="down">偏大 +59 ms</td></tr>
+<tr><td>5588 ft</td><td>1934 ms</td><td>1868 ms</td><td class="down">偏大 +66 ms</td></tr>
+</tbody>
+</table>
+<p>声波 DT 纯积分缺少低频/井校正，速度误差随深度累积，导致深层 TWT 偏大、反射事件被放到过晚的时间——这正是合成记录需要提前 90 ms 才能对齐地震的原因。</p>
+
+<h3>发现 3：深层地震能量弱，拉低整体相关</h3>
+<p>井旁道 RMS 在 1.3–1.7 s 高达 5.18，2.1 s 后降到 1.2 以下。整体相关系数被这段低信噪比数据稀释。离线测试：把标定窗截止到 2.0 s，整体相关从 0.341 升到 <b>0.418</b>——这引导了实验 P1final 的窗口优化。</p>
+
+<h2 id="matrix">③ 实验矩阵</h2>
+<p>所有实验基于同一口井（W1）、同一地震体、同一网格、同一 BLI 参数，只改单一因素，保证公平对照。</p>
+<table>
+<thead><tr><th>编号</th><th>改动</th><th>验证假设</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td><b>baseline</b></td><td>单道、原始 D2T、全窗</td><td>—</td><td>tie 0.317（基线）</td></tr>
+<tr><td><b>P0</b>（前轮）</td><td>放宽 AISTD / 降噪声</td><td>调参提高频</td><td><span class="tag red">证伪</span>井控崩溃</td></tr>
+<tr><td><b>FISTA</b>（前轮）</td><td>切 L1 稀疏算法</td><td>换算法对标 Jason</td><td><span class="tag red">证伪</span>井控更差</td></tr>
+<tr><td><b>P1a</b></td><td>时移搜索 20→40</td><td>搜索范围不足</td><td><span class="tag red">证伪</span>逐位不变</td></tr>
+<tr><td><b>P1b</b></td><td>井旁 1→7 道平均</td><td>单道噪声大</td><td><span class="tag green">有效</span>tie 0.398</td></tr>
+<tr><td><b>P1final</b></td><td>7 道 + D2T 校正 + 窗≤2.1s</td><td>组合叠加</td><td><span class="tag green">最优</span>tie 0.416</td></tr>
+</tbody>
+</table>
+
+<h2 id="result">④ 定量结果</h2>
+<table>
+<thead><tr><th>指标</th><th>baseline</th><th>P1b（7道）</th><th>P1final（组合）</th><th>Jason CSSI</th></tr></thead>
+<tbody>
+<tr><td>标定相关 tie_corr</td><td>0.317</td><td class="up">0.398</td><td class="up"><b>0.416</b></td><td>（未公开）</td></tr>
+<tr><td>逐道相关 trace_corr</td><td>0.807</td><td class="down">0.673</td><td class="up"><b>0.844</b></td><td>—</td></tr>
+<tr><td>井控相关 well_corr</td><td>0.860</td><td class="up"><b>0.864</b></td><td class="down">0.821</td><td>—</td></tr>
+<tr><td>井控 RMSE</td><td>7.91%</td><td class="up"><b>7.71%</b></td><td class="down">9.43%</td><td>—</td></tr>
+<tr><td>AI 扰动 CV</td><td>4.18%</td><td>3.82%</td><td>4.40%</td><td>9.1%</td></tr>
+<tr><td>AI 均值</td><td>14.97e6</td><td>14.97e6</td><td>14.96e6</td><td>15.83e6†</td></tr>
+<tr><td>耗时</td><td>157 s</td><td>148 s</td><td>146 s</td><td>—</td></tr>
+</tbody>
+</table>
+<p style="font-size:12px;color:var(--muted)">† Jason 换算到 m/s 后（原值 4.83e6 g/cc·ft/s × 3.28084），量级与自研一致。CV 差异来自稀疏脉冲 vs 高斯线性建模的本质不同。</p>
+
+<h3>标定相关提升幅度</h3>
+<div class="bar"><i style="width:63%;background:#94a3b8"></i><span>baseline 0.317</span></div>
+<div class="bar"><i style="width:80%;background:#60a5fa"></i><span>P1b 0.398</span></div>
+<div class="bar"><i style="width:83%;background:#16a34a"></i><span>P1final 0.416</span></div>
+<div class="bar"><i style="width:100%;background:#e2e8f0;border:1px dashed #94a3b8"></i><span>目标 0.7（未达成）</span></div>
+
+<div class="warnbox"><b>如何看待 P1final 井控相关的下降？</b> 井控相关是把反演 AI 与测井 AI 在<b>时间域</b>逐点比较。D2T 校正改变了测井 AI 放到时间域的位置，也改变了反演低频模型的参照系，因此这个统计口径随之变化——0.860→0.821 更多是<b>参照系变化</b>而非反演质量退化。旁证：逐道相关反而从 0.807 升到 0.844（反演体更忠实地震），AI 均值与扰动 CV 基本不变。若以"忠实地震 + 物理正确的时深"为优先，P1final 更优；若以"井控统计好看"为优先，P1b 更优。</div>
+
+<h2 id="code">⑤ 工程改动</h2>
+<p>改动集中在插件源码，均加环境变量入口，默认关闭（保持向后兼容），备份见 <code>geodevkitinv.cc.bak_p1</code>。</p>
+<table>
+<thead><tr><th>文件</th><th>改动</th><th>环境变量</th></tr></thead>
+<tbody>
+<tr><td><code>geodevkitinv.cc</code></td><td>井旁单道 → 邻域多道平均</td><td><code>OD_GEODEVKIT_INV_TIE_NTR</code>（默认 1）</td></tr>
+<tr><td><code>geodevkitinv.cc</code></td><td>导出标定信号供诊断</td><td><code>OD_GEODEVKIT_INV_TIE_DUMP</code></td></tr>
+<tr><td><code>uigeodevkitinv.cc</code></td><td>限制标定时间窗上限</td><td><code>OD_GEODEVKIT_INV_TIETMAX</code>（秒）</td></tr>
+<tr><td><code>correct_w1_d2t.py</code></td><td>按 Jason 锚点校正 W1 D2T</td><td>离线脚本</td></tr>
+</tbody>
+</table>
+<p>编译链路：<code>build_geodevkit_p1.bat</code>（设完整 MSVC INCLUDE/LIB 后调 ninja），产物从 <code>build_pixi/bin</code> 部署到 <code>inst/bin</code>。当前 W1.h5 为校正后版本，原始版本备份在 <code>W1.h5.bak_sonic</code>。</p>
+
+<h2 id="conclusion">⑥ 结论与建议</h2>
+<div class="okbox"><b>推荐配置：P1final（7 道平均 + D2T 校正 + 标定窗 ≤ 2.1 s）</b><br>tie_corr 0.416、逐道相关 0.844 均为各方案最优，AI 量级稳定，耗时不增加。D2T 校正对齐 Jason 权威时深，物理上更正确。</div>
+<p>如果更看重井控统计指标（相关 0.864 / RMSE 7.71%），可选 P1b（仅 7 道平均），它是零副作用的最稳妥改进。</p>
+<h3>要进一步逼近 0.7，下一步必须换数据而非调算法</h3>
+<ol>
+<li><b>用完整 checkshot 标定 D2T</b>：本次只从 .wll 修改历史提取了两个锚点做近似校正；数据包里的 checkshot4/5.tab 是 Jason 专有二进制表，完整解析后可逐层校正，预计能再提升一截。</li>
+<li><b>用真实井旁道集</b>：Jason 用 7 道（line 2321→2309 / CMP 6367→6371）平均；当前是邻域规则网格平均，不如实际道集精确。</li>
+<li><b>重提取高质量子波</b>：当前子波主频 30–33 Hz，有伴生旁瓣；稳定子波能改善深层弱信号段的标定。</li>
+</ol>
+
+<h2 id="boundary">⑦ 边界与局限</h2>
+<ul>
+<li>本轮是<b>算法与输入质量的对照实验</b>，不是与 Jason 在完全相同参数下的逐点重跑；Jason 侧指标来自其原生 CSSI 成果。</li>
+<li>tie_corr 未达 0.7 是<b>数据限制</b>：W1 井深层（&gt;2.1 s）地震能量弱、声波积分 D2T 无完整 checkshot 校正。这是 Amberjack 数据本身的特征。</li>
+<li>D2T 校正后 W1.h5 已改变，历史 baseline 若需复现，请先从 <code>W1.h5.bak_sonic</code> 恢复。</li>
+<li>对话中曾出现的后台任务通知均为早前保活 shell 的自动结束事件，不影响本轮结论；所有 od_main 进程已清理。</li>
+</ul>
+
+<div class="foot">GeoDevKit v1 P1 井震标定加强实验 · Amberjack_Block109 W1 · 生成于 2026-12-18 · 浅色主题匹配 IDE light · 所有数值来自本轮真实运行 inv_result.txt 与离线信号分析。</div>
+</main>
+</div>
+</body>
+</html>

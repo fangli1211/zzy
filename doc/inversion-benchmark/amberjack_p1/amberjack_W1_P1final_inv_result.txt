@@ -1,0 +1,82 @@
+well=W1
+seis=Amberjack_Seismic
+seis_key=100010.58
+tie_ok=1
+tie_corr=0.41622296
+tie_shift_ms=-32
+tie_peak_freq=32.714844
+tie_wavelet_len=41
+tie_nz=603
+tie_dt=0.0020000001
+tie_logs=AI=AI; Rho=Density; Vp=Vp
+tie_wavelet=-3.296206,-3.543076,-2.782344,-1.672313,-0.4956402,0.9878877,2.730568,3.856847,4.591942,3.259924,0.1539912,-3.845794,-7.09295,-8.549255,-8.010546,-4.907422,0.5063096,6.792605,12.23282,14.46164,12.2515,6.70002,0.229105,-4.343839,-5.781404,-4.186864,-1.724033,0.06517675,0.2067638,-0.9893153,-1.367209,0.7215209,5.426052,11.92896,17.66778,22.1073,23.49486,21.45787,17.10868,11.1176,5.020146
+lf_ok=1
+lf_lnai_min=16.15855
+lf_lnai_max=16.784853
+lf_vpvs_min=1.73
+lf_vpvs_max=1.73
+inv_ok=1
+geostat_ok=0
+inv_alg=贝叶斯线性反演 BLI（LTrace Acoustic 风格：高斯垂向先验 + 噪声协方差）
+inv_is_bli=1
+inv_rms_seis=2.5675782
+inv_rms_syn=1.1283862
+inv_rms_resid=1.7300244
+inv_syn_pct=43.947491
+inv_resid_pct=67.379619
+inv_trace_corr=0.84356977
+inv_pert_rms=658181.31
+inv_pert_pct=4.4027437
+inv_noise_sigma=0.51351563
+bli_trend=well-model
+bli_aistd=200000
+bli_corrdist=6
+bli_noisepct=20
+bli_cutoff=8
+bli_filter=0
+bli_preserve=0
+bli_wavelet=标定提取的子波（①）
+inv_ninl=166
+inv_ncrl=265
+inv_ntr=43990
+inv_nz=1001
+inv_t0=0.5
+inv_dt=0.0020000001
+inv_ai_min=5256533
+inv_ai_max=34292692
+inv_ai_mean=14964368
+inv_ratio_min=1.73
+inv_ratio_max=1.73
+inv_well_corr=0.82112471
+inv_well_rmse=9.4329667
+inv_well_n=602
+inv_elapsed_s=146.275
+write_report=已写入 Ip 体：ODT_AJ_W1_P1F_Ip  (100010.80) | 已写入 Residual 体：ODT_AJ_W1_P1F_Residual  (100010.81) | 已写入 Synthetic 体：ODT_AJ_W1_P1F_Synthetic  (100010.82) | 已写入 RelativeAI 体：ODT_AJ_W1_P1F_RelativeAI  (100010.83) | 
+export_report=f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_ai.f32 (44033990 floats) | f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_residual.f32 (44033990 floats) | f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_synthetic.f32 (44033990 floats) | f32: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_relai.f32 (44033990 floats) | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_ai_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_residual_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_synthetic_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_relai_section.png | png: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_welltie.png | report: E:/AI/workbuddy/2026-12-16-10-31-36/inversion_compare/amberjack_W1_P1final/inv_report.txt
+--- tie report ---
+井震标定结果
+  井：W1  (inline=2244, xline=6187, x=1025828.3, y=10479297.0)
+  地震体：100010.58
+  测井曲线：AI=AI, Rho=Density, Vp=Vp
+  标定窗口：0.896 ~ 2.100 s，dt=2.00 ms，603 样点
+  子波长度：41 点，时移搜索 ±20 样点，阻尼 0.0200
+  提取时移：-32.00 ms，主频：32.7 Hz
+  合成记录相关系数：0.4162（603 样点有效）
+  子波样点：-3.2962, -3.5431, -2.7823, -1.6723, -0.49564, 0.98789, 2.7306, 3.8568, 4.5919, 3.2599, 0.15399, -3.8458, -7.0929, -8.5493, -8.0105, -4.9074, 0.50631, 6.7926, 12.233, 14.462, 12.252, 6.7, 0.2291, -4.3438, -5.7814, -4.1869, -1.724, 0.065177, 0.20676, -0.98932, -1.3672, 0.72152, 5.4261, 11.929, 17.668, 22.107, 23.495, 21.458, 17.109, 11.118, 5.0201
+
+--- low-frequency report ---
+BLI 趋势：采用 ② 井控低频模型（5 口井参与）
+
+--- inversion report ---
+贝叶斯线性反演结果（BLI · 复刻 LTrace Acoustic）
+  算法：贝叶斯线性反演 BLI（LTrace Acoustic 风格：高斯垂向先验 + 噪声协方差）
+  模型：d = W·D(m) + e；m = ln(AI) − ln(趋势) ~ N(0, σ_m²K)；D = 0.5·Δ，K = 高斯垂向相关核
+  参数：AI 标准差 200000.0（趋势均值 14.949e6 → σ_m = 0.01338 相对），垂向相关距离 6.00 ms，噪声水平 20.00%（地震 std 2.6 → σ_d 0.5）
+  趋势低通滤波：否（截止 8.00 Hz）；保留输入低频：否
+  网格：inline 2171..2336 step 1 (166)，xline 6005..6269 step 1 (265)，z 1001 样点 dt=2.00 ms，共 43990 道
+  处理道数：43990（缺失道用趋势补 0）；子波：41 点，时移 -16 样点
+  地震 RMS：2.6；合成地震 RMS：1.1（43.95% 地震）；残差 RMS：1.7（67.38% 地震）；逐道 合成-地震 相关均值：0.844
+  P 波阻抗 AI：min 5.257e6，max 34.293e6，mean 14.964e6；AI 扰动 RMS 658181.3（4.40% 趋势均值）
+  井点质控：井位 (2244,6187) 网格道与测井 AI 相关系数 0.8211，相对 RMSE 9.43%，602 样点
+  耗时：146.28 s
+
