@@ -37,11 +37,13 @@ class QDoubleSpinBox;
 class QGraphicsPixmapItem;
 class QGraphicsScene;
 class QGraphicsView;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
+class QScrollArea;
 class QSpinBox;
 
 
@@ -66,6 +68,7 @@ private:
     void		exportResults( bool interactive );
     void		updatePreview();
     void		runAuto( const QString& dir );
+    void		runDemoSteps( const QString& dir );
 
     QString		currentSeisKey() const;
     QString		currentWellName() const;
@@ -149,6 +152,15 @@ private:
     QPlainTextEdit*	logfld_		= nullptr;
     QProgressBar*	prog_		= nullptr;
     QPushButton*	runbtn_		= nullptr;
+
+    // 分步截图：左侧各分组与滚动区，用于滚动到对应步骤再抓图
+    QScrollArea*	leftscroll_	= nullptr;
+    QGroupBox*		grpTie_		= nullptr;
+    QGroupBox*		grpLowFreq_	= nullptr;
+    QGroupBox*		grpInv_		= nullptr;
+    QGroupBox*		grpBLI_		= nullptr;
+    QGroupBox*		grpGeoStat_	= nullptr;
+    QGroupBox*		grpOut_		= nullptr;
 
     // state
     std::vector<std::pair<QString,QString>>	seislist_;

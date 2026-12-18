@@ -48,6 +48,7 @@ ________________________________________________________________________
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTimer>
+#include <QTextStream>
 #include <QVBoxLayout>
 #include <QVector>
 
@@ -173,6 +174,21 @@ void uiGeoDevKitInvDlg::showDlg()
     theinvdlg->raise();
     theinvdlg->activateWindow();
 
+    // 分步截图演示：OD_GEODEVKIT_INV_STEPS=<目录> 时按手册步骤逐步抓图，
+    // 每步输出 steps_NN_<名称>.png 与 steps_report.txt / steps_done.txt。
+    // 与 *_AUTO 验收互不干扰（两者可同时设置，各自独立输出）。
+    const QByteArray stepsenv = qgetenv( "OD_GEODEVKIT_INV_STEPS" );
+    if ( !stepsenv.isEmpty() )
+    {
+	theinvdlg->autoMode_ = true;
+	QTimer::singleShot( 1200, theinvdlg, [stepsenv](){
+	    if ( !theinvdlg ) return;
+	    const QString d = QString::fromLocal8Bit( stepsenv.constData() );
+	    QDir().mkpath( d );
+	    theinvdlg->runDemoSteps( d );
+	} );
+    }
+
     const QByteArray autoenv = qgetenv( "OD_GEODEVKIT_INV_AUTO" );
     if ( autoenv.isEmpty() )
 	return;
@@ -239,6 +255,7 @@ void uiGeoDevKitInvDlg::buildUI()
 
     //---- left: parameters ------------------------------------------------
     QScrollArea* scroll = new QScrollArea;
+    leftscroll_ = scroll;
     scroll->setWidgetResizable( true );
     scroll->setMinimumWidth( 390 );
     scroll->setMaximumWidth( 450 );
@@ -249,6 +266,7 @@ void uiGeoDevKitInvDlg::buildUI()
     // ① well tie & wavelet
     QGroupBox* g1 = new QGroupBox( QStringLiteral(
 	"① 井震标定与子波提取（Tie Well to Seismic）" ) );
+    grpTie_ = g1;
     QFormLayout* f1 = new QFormLayout( g1 );
     wellcombo_ = new QComboBox;
     seicombo_ = new QComboBox;
@@ -286,6 +304,7 @@ void uiGeoDevKitInvDlg::buildUI()
     // ② low-frequency model
     QGroupBox* g2 = new QGroupBox( QStringLiteral(
 	"② 井控低频模型（Low-Frequency Model）" ) );
+    grpLowFreq_ = g2;
     QFormLayout* f2 = new QFormLayout( g2 );
     smoothfld_ = new QDoubleSpinBox;
     smoothfld_->setRange( 0.0, 500.0 );
@@ -313,6 +332,7 @@ void uiGeoDevKitInvDlg::buildUI()
     // ③ inversion
     QGroupBox* g3 = new QGroupBox( QStringLiteral(
 	"③ 反演计算（P-Impedance & Vp/Vs）" ) );
+    grpInv_ = g3;
     QFormLayout* f3 = new QFormLayout( g3 );
     algcombo_ = new QComboBox;
     algcombo_->addItem( QStringLiteral("FISTA 稀疏脉冲（自研 L1）") );
@@ -364,6 +384,7 @@ void uiGeoDevKitInvDlg::buildUI()
     // ③B BLI 参数（复刻 LTrace Acoustic Bayesian Linear Inversion）
     QGroupBox* gb = new QGroupBox( QStringLiteral(
 	"③B 贝叶斯线性反演参数（LTrace Acoustic 风格）" ) );
+    grpBLI_ = gb;
     QFormLayout* fb = new QFormLayout( gb );
     trendcombo_ = new QComboBox;
     trendcombo_->addItem( QStringLiteral("井控低频模型（②构建）"), QStringLiteral("well") );
@@ -430,6 +451,7 @@ void uiGeoDevKitInvDlg::buildUI()
     // ③C 地质统计学反演参数（StatMod MC 风格）
     QGroupBox* gg = new QGroupBox( QStringLiteral(
 	"③C 地质统计学反演（StatMod 风格：PDF/变差函数/分层镶边/多实现/协模拟）" ) );
+    grpGeoStat_ = gg;
     QFormLayout* fg = new QFormLayout( gg );
     gs_vrange_ = new QDoubleSpinBox;
     gs_vrange_->setRange( 1.0, 2000.0 );
@@ -608,6 +630,7 @@ void uiGeoDevKitInvDlg::buildUI()
 
     // ④ output
     QGroupBox* g4 = new QGroupBox( QStringLiteral("④ 成果输出") );
+    grpOut_ = g4;
     QFormLayout* f4 = new QFormLayout( g4 );
     prefixfld_ = new QLineEdit( QStringLiteral("GeoDevInv") );
     f4->addRow( QStringLiteral("输出体名称前缀:"), prefixfld_ );
@@ -2183,6 +2206,217 @@ QImage uiGeoDevKitInvDlg::renderTie() const
 	.arg( tie_.logsFound.join(QStringLiteral(", ")) ) );
     p.end();
     return img;
+}
+
+
+void uiGeoDevKitInvDlg::runDemoSteps( const QString& dir )
+{
+    // 操作手册分步截图：按 ①→②→③→④ 真实跑一遍（稀疏网格加速），
+    // 每一步滚动左侧分组到可见位置并抓整窗，供手册逐步骤配图。
+    // 与 *_AUTO 验收互不干扰；不弹任何模态对话框。
+    QDir().mkpath( dir );
+    int istep = 0;
+    auto shot = [&]( const QString& name )
+    {
+	++istep;
+	logMsg( QStringLiteral("【步骤 %1】%2").arg(istep).arg(name) );
+	QApplication::processEvents();
+	QApplication::sendPostedEvents();
+	if ( leftscroll_ )
+	    QApplication::processEvents();
+	const QString fn = dir + QStringLiteral("/steps_%1_%2.png")
+			 .arg(istep,2,10,QLatin1Char('0')).arg(name);
+	grab().save( fn );
+	logMsg( QStringLiteral("        已保存截图：%1").arg(fn) );
+    };
+    auto scrollTo = [&]( QWidget* w )
+    {
+	if ( leftscroll_ && w )
+	{
+	    leftscroll_->ensureWidgetVisible( w, 0, 0 );
+	    QApplication::processEvents();
+	}
+    };
+
+    logMsg( QStringLiteral("===== 操作手册分步截图开始 =====") );
+
+    // 01 打开对话框（顶部：流程标题 + ① 参数区）
+    scrollTo( grpTie_ );
+    shot( QStringLiteral("01_打开对话框") );
+
+    // 环境覆盖：与 runAuto 相同的参数注入，便于脚本复现
+    {
+	const QByteArray we = qgetenv("OD_GEODEVKIT_INV_WELL");
+	if ( !we.isEmpty() )
+	{
+	    const QString w = QString::fromLocal8Bit(we.constData());
+	    for ( int i=0; i<wellcombo_->count(); i++ )
+		if ( wellcombo_->itemText(i)==w )
+		{ wellcombo_->setCurrentIndex(i); break; }
+	}
+	const QByteArray se = qgetenv("OD_GEODEVKIT_INV_SEIS");
+	if ( !se.isEmpty() )
+	{
+	    const QString s = QString::fromLocal8Bit(se.constData());
+	    for ( int i=0; i<seicombo_->count(); i++ )
+		if ( seicombo_->itemText(i)==s || seicombo_->itemData(i).toString()==s )
+		{ seicombo_->setCurrentIndex(i); break; }
+	}
+	const QByteArray gridenv = qgetenv("OD_GEODEVKIT_INV_GRID");
+	if ( !gridenv.isEmpty() )
+	{
+	    QVector<double> g;
+	    if ( parseNums(QString::fromLocal8Bit(gridenv.constData()),g) && g.size()>=8 )
+	    {
+		inlrngfld_->setText( QStringLiteral("%1:%2:%3")
+		    .arg((int)g[0]).arg((int)g[1]).arg((int)g[2]) );
+		crlrngfld_->setText( QStringLiteral("%1:%2:%3")
+		    .arg((int)g[3]).arg((int)g[4]).arg((int)g[5]) );
+		trngfld_->setText( QStringLiteral("%1:%2")
+		    .arg(g[6],0,'f',3).arg(g[7],0,'f',3) );
+	    }
+	}
+	const QByteArray algenv = qgetenv("OD_GEODEVKIT_INV_ALG");
+	if ( !algenv.isEmpty() )
+	{
+	    const QString a = QString::fromLatin1(algenv).trimmed().toLower();
+	    if ( a==QStringLiteral("bli")||a==QStringLiteral("bayes")||a==QStringLiteral("bayesian") )
+		algcombo_->setCurrentIndex(2);
+	    else if ( a==QStringLiteral("geostat")||a==QStringLiteral("statmod")||
+		      a==QStringLiteral("gs")||a==QStringLiteral("gstat") )
+		algcombo_->setCurrentIndex(3);
+	    else if ( a==QStringLiteral("wiener") ) algcombo_->setCurrentIndex(1);
+	    else algcombo_->setCurrentIndex(0);
+	}
+	const QByteArray pr = qgetenv("OD_GEODEVKIT_INV_PREFIX");
+	if ( !pr.isEmpty() ) prefixfld_->setText( QString::fromLocal8Bit(pr.constData()) );
+	const QByteArray ai = qgetenv("OD_GEODEVKIT_INV_AISTD");
+	if ( !ai.isEmpty() ) aistdfld_->setValue( ai.toDouble() );
+	const QByteArray np = qgetenv("OD_GEODEVKIT_INV_NOISEPCT");
+	if ( !np.isEmpty() ) noisepctfld_->setValue( np.toDouble() );
+	const QByteArray cd = qgetenv("OD_GEODEVKIT_INV_CORRDIST");
+	if ( !cd.isEmpty() ) corrdistfld_->setValue( cd.toDouble() );
+	if ( qgetenv("OD_GEODEVKIT_INV_GS_MCMC")=="1" ) gs_mcmcchk_->setChecked(true);
+	const QByteArray mi = qgetenv("OD_GEODEVKIT_INV_GS_MC_ITERS");
+	if ( !mi.isEmpty() ) gs_mciters_->setValue( mi.toInt() );
+	const QByteArray mp = qgetenv("OD_GEODEVKIT_INV_GS_MC_PROPS");
+	if ( !mp.isEmpty() ) gs_mcprop_->setValue( mp.toInt() );
+	const QByteArray nr = qgetenv("OD_GEODEVKIT_INV_GS_NREAL");
+	if ( !nr.isEmpty() ) gs_nreal_->setValue( nr.toInt() );
+	const QByteArray pd = qgetenv("OD_GEODEVKIT_INV_GS_PDF");
+	if ( !pd.isEmpty() ) gs_pdfchk_->setChecked( pd=="1" );
+	const QByteArray ph = qgetenv("OD_GEODEVKIT_INV_GS_PHASE");
+	if ( !ph.isEmpty() ) gs_phasechk_->setChecked( ph!="0" );
+	const QByteArray pi = qgetenv("OD_GEODEVKIT_INV_GS_PDFITERS");
+	if ( !pi.isEmpty() ) gs_pdfiters_->setValue( pi.toInt() );
+	const QByteArray pv = qgetenv("OD_GEODEVKIT_INV_GS_PROP");
+	if ( !pv.isEmpty() )
+	{
+	    const QString p = QString::fromLatin1(pv).trimmed().toLower();
+	    if ( p==QStringLiteral("vp") ) gs_prop_->setCurrentIndex(1);
+	    else if ( p==QStringLiteral("density")||p==QStringLiteral("rho") ) gs_prop_->setCurrentIndex(2);
+	    else if ( p==QStringLiteral("vs") ) gs_prop_->setCurrentIndex(3);
+	    else if ( p==QStringLiteral("vpvs") ) gs_prop_->setCurrentIndex(4);
+	}
+	const QByteArray wv = qgetenv("OD_GEODEVKIT_INV_WVLT");
+	if ( !wv.isEmpty() && wavcombo_ )
+	{
+	    const QString ws = QString::fromLocal8Bit(wv.constData()).trimmed();
+	    for ( int i=1; i<wavcombo_->count(); i++ )
+		if ( wavcombo_->itemText(i).contains(ws,Qt::CaseInsensitive) )
+		{ wavcombo_->setCurrentIndex(i); break; }
+	}
+	updateAlgVisibility();
+    }
+
+    // 02 ① 井震标定与子波提取参数
+    scrollTo( grpTie_ );
+    shot( QStringLiteral("02_井震标定参数") );
+
+    // 03 运行标定后（日志 + 标定曲线预览 idx=2）
+    runTie();
+    if ( tie_.ok )
+    {
+	figcombo_->setCurrentIndex( 2 );
+	updatePreview();
+    }
+    scrollTo( grpTie_ );
+    shot( QStringLiteral("03_井震标定结果") );
+
+    // 04 ② 井控低频模型参数
+    scrollTo( grpLowFreq_ );
+    shot( QStringLiteral("04_低频模型参数") );
+
+    // 05 运行低频模型后
+    runLowFreq();
+    scrollTo( grpLowFreq_ );
+    shot( QStringLiteral("05_低频模型结果") );
+
+    // 06 ③ 反演计算参数（算法下拉）
+    scrollTo( grpInv_ );
+    shot( QStringLiteral("06_反演算法选择") );
+
+    // 07 ③B BLI 参数
+    scrollTo( grpBLI_ );
+    shot( QStringLiteral("07_BLI参数") );
+
+    // 08 ③C GeoStat 参数
+    scrollTo( grpGeoStat_ );
+    shot( QStringLiteral("08_GeoStat参数") );
+
+    // 09 运行反演后（成果预览 idx=0 AI）
+    runInversion();
+    figcombo_->setCurrentIndex(0);
+    updatePreview();
+    scrollTo( grpInv_ );
+    shot( QStringLiteral("09_反演完成AI剖面") );
+
+    // 10-12 GeoStat 多图预览（若有）
+    if ( geo_.ok )
+    {
+	figcombo_->setCurrentIndex(6); updatePreview();
+	shot( QStringLiteral("10_GeoStat平均AI") );
+	figcombo_->setCurrentIndex(8); updatePreview();
+	shot( QStringLiteral("11_GeoStat砂体概率") );
+	if ( !geo_.prop_mean.empty() )
+	{
+	    figcombo_->setCurrentIndex(9); updatePreview();
+	    shot( QStringLiteral("12_GeoStat协模拟属性") );
+	}
+    }
+
+    // 13 导出成果（非交互，不弹保存框）
+    if ( res_.ok || geo_.ok )
+    {
+	lastExportReport_.clear();
+	exportResults( false );
+    }
+    scrollTo( grpOut_ );
+    shot( QStringLiteral("13_成果输出") );
+
+    // 写回（可选，脚本 env=1 时）
+    if ( (res_.ok||geo_.ok) && qgetenv("OD_GEODEVKIT_INV_WRITE")=="1" )
+	writeToSurvey();
+    shot( QStringLiteral("14_写入工区") );
+
+    // 步骤清单
+    QByteArray txt;
+    txt += "well=" + currentWellName().toUtf8() + "\n";
+    txt += "seis=" + seicombo_->currentText().toUtf8() + "\n";
+    txt += "tie_ok=" + QByteArray::number(tie_.ok?1:0) + "\n";
+    txt += "lf_ok=" + QByteArray::number(lf_.ok?1:0) + "\n";
+    txt += "inv_ok=" + QByteArray::number((res_.ok||geo_.ok)?1:0) + "\n";
+    txt += "geostat_ok=" + QByteArray::number(geo_.ok?1:0) + "\n";
+    txt += "steps=" + QByteArray::number(istep) + "\n";
+    QFile rep( dir + QStringLiteral("/steps_report.txt") );
+    if ( rep.open(QIODevice::WriteOnly) ) { rep.write(txt); rep.close(); }
+    QFile done( dir + QStringLiteral("/steps_done.txt") );
+    if ( done.open(QIODevice::WriteOnly|QIODevice::Text) )
+    {
+	QTextStream ts( &done );
+	ts << QStringLiteral("ok=1\nsteps=%1\n").arg(istep);
+    }
+    logMsg( QStringLiteral("===== 分步截图完成：%1 张 =====").arg(istep) );
 }
 
 
