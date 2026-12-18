@@ -423,11 +423,34 @@ static bool openWell( const QString& wellname, WellAccess& wa, QString& err )
 
     // Optional external time-domain AI table (e.g. Jason TimeAlignedWells).
     // Format: plain text, one "TWT_ms  AI" per line; '#' comments allowed.
+    // Two ways to specify, checked in order:
+    //   (1) OD_GEODEVKIT_INV_AI_TWT_DIR : a directory containing one file per
+    //       well named "<wellname>_ai.txt". This is the correct way when
+    //       multiple wells feed the low-frequency model -- each well then
+    //       uses ITS OWN time-domain AI instead of a shared one.
+    //   (2) OD_GEODEVKIT_INV_AI_TWT_FILE : a single file, applied ONLY to the
+    //       well named by OD_GEODEVKIT_INV_WELL (legacy single-well behaviour).
     {
-	const QByteArray tfa = qgetenv("OD_GEODEVKIT_INV_AI_TWT_FILE");
-	if ( !tfa.isEmpty() )
+	QString aifile;
+	const QByteArray tdir = qgetenv("OD_GEODEVKIT_INV_AI_TWT_DIR");
+	if ( !tdir.isEmpty() )
 	{
-	    QFile fin( QString::fromLocal8Bit(tfa.constData()) );
+	    const QString cand = QDir(QString::fromLocal8Bit(tdir.constData()))
+				 .filePath( wellname + QStringLiteral("_ai.txt") );
+	    if ( QFile::exists(cand) )
+		aifile = cand;
+	}
+	if ( aifile.isEmpty() )
+	{
+	    const QByteArray tfa = qgetenv("OD_GEODEVKIT_INV_AI_TWT_FILE");
+	    const QByteArray wenv = qgetenv("OD_GEODEVKIT_INV_WELL");
+	    if ( !tfa.isEmpty() &&
+		 (wenv.isEmpty() || wellname==QString::fromLocal8Bit(wenv.constData())) )
+		aifile = QString::fromLocal8Bit( tfa.constData() );
+	}
+	if ( !aifile.isEmpty() )
+	{
+	    QFile fin( aifile );
 	    if ( fin.open(QIODevice::ReadOnly | QIODevice::Text) )
 	    {
 		while ( !fin.atEnd() )

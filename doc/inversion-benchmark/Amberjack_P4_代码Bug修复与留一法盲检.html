@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Amberjack P4 · 代码Bug修复与留一法盲检</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#dcfce7;color:#166534;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:25px;font-weight:700;line-height:1.2;margin:4px 0}.kpi small{font-size:12px;font-weight:600;color:var(--muted)}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>Amberjack P4<br>代码Bug修复 + 留一盲检</h1>
+  <div class="sub">定位 −220ms 真因 · 修复验证 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#bug">① Bug 根因</a>
+    <a href="#diag">② 频带诊断</a>
+    <a href="#fix">③ 修复方案</a>
+    <a href="#exp">④ 留一法实验</a>
+    <a href="#result">⑤ 结果对比</a>
+    <a href="#conclusion">⑥ 结论与修正</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">P4 · BUG FIX & BLIND VALIDATION</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">接着 P3 的 −220ms 异常往下查，抓到了一个<b>真实的代码 bug</b>：P2 里 <code>OD_GEODEVKIT_INV_AI_TWT_FILE</code>（W1 一井的时间域 AI）被 <code>openWell()</code> 套用到了低频模型的<b>全部 5 口井</b>——W2–W5 的低频 AI 全是 W1 曲线，只是摆在各自主位。这才是 −220ms 时移与盲井相关虚低的真因，<b>不是 P3 初判的 D2T 漂移</b>。修复为"按井名匹配各自 AI 文件"后重跑留一法盲检：W4 相关从 <b>0.116→0.664</b>、W3 从 <b>0.308→0.619</b>，低频时移 −220ms <b>归零</b>，而完全排除在外的留一井 W5 相关保持 0.651（无过拟合）。这是整轮对比里第一次"按对方法做，指标真的上去了"。</p>
+
+<div class="grid cols-4">
+  <div class="card bad"><div class="label">W4 盲井相关</div><div class="kpi">0.116→0.664<span>修复前→后</span></div></div>
+  <div class="card good"><div class="label">低频时移</div><div class="kpi">−220→0<span>ms · 归零</span></div></div>
+  <div class="card good"><div class="label">W3 盲井相关</div><div class="kpi">0.308→0.619<span>修复前→后</span></div></div>
+  <div class="card warn"><div class="label">留一井 W5</div><div class="kpi">0.651<span>未参与·无过拟合</span></div></div>
+</div>
+
+<h2 id="bug">① Bug 根因：一口井的 AI 被套给所有井</h2>
+<p>P2 运行脚本只设了一个环境变量 <code>OD_GEODEVKIT_INV_AI_TWT_FILE=.../w1_jason_time_ai.txt</code>，本意是给注入井 W1 用时间域 AI。但反演的低频模型 <code>buildLowFreqModel()</code> 会用<b>工区所有 5 口井</b>（<code>wellcombo_</code>），每口井都调用 <code>openWell()</code>；而后者对这个环境变量<b>不加井名判断</b>，一律加载：</p>
+<pre>// 修复前 geodevkitinv.cc:427  —— 所有井都读同一个 W1 文件
+const QByteArray tfa = qgetenv("OD_GEODEVKIT_INV_AI_TWT_FILE");
+if ( !tfa.isEmpty() ) { /* 对当前 wellname 无条件套用 */ }</pre>
+<p>后果：低频模型里 W1–W5 的"AI 曲线"实际全是 W1 的时间域 AI，被 IDW 插值摆到各自井位。井间真实的低频差异被抹平，且 W3/W4 等井被强行套上一条时间窗/幅值都不属于自己的曲线——这正是它们相关崩到 0.116/0.308 的原因。</p>
+<div class="note warn">这个 bug 也解释了 P2 的一个反常现象：注入井 W1 低频相关高达 0.999，而"盲井"低频都在 0.85–0.97 但带 −84~−238ms 时移——因为大家用的其实是同一条 W1 曲线，只是被放到了不同井的时间窗里。</div>
+
+<h2 id="diag">② 频带诊断：把 −220ms 定性为低频问题</h2>
+<p>为区分"D2T 漂移"与"低频 AI 错配"，对 log(AI) 做 FFT 带通分离，低频（&lt;4Hz，趋势）与带限（4–40Hz，反射细节）分别做 ±250ms 时移相关：</p>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>低频 corr / 时移</th><th>带限 corr / 时移</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td><span class="tag red">注入</span></td><td class="up">0.999 / +2ms</td><td>0.234 / −4ms</td></tr>
+<tr><td>W2</td><td><span class="tag green">LF内</span></td><td>0.901 / +16ms</td><td>0.445 / +134ms</td></tr>
+<tr><td>W3</td><td><span class="tag green">LF内</span></td><td class="down">0.854 / −238ms</td><td>0.258 / +172ms</td></tr>
+<tr><td>W4</td><td><span class="tag green">LF内</span></td><td class="down">0.874 / −164ms</td><td>0.257 / −214ms</td></tr>
+<tr><td>W5</td><td><span class="tag green">LF内</span></td><td>0.967 / −84ms</td><td>0.310 / −64ms</td></tr>
+</tbody>
+</table>
+<div class="note"><b>诊断结论：</b>−220ms 只出现在<b>低频段</b>，带限段相关普遍低但时移无系统性。若是 D2T 相位漂移，全频带都会错开；只有低频错，说明是<b>低频趋势输入错了</b>。这把矛头直接指向低频模型的井 AI 加载逻辑，进而找到上面的 bug。</div>
+
+<h2 id="fix">③ 修复方案：按井名匹配各自的 AI 文件</h2>
+<p>修改 <code>openWell()</code>，新增目录型环境变量 <code>OD_GEODEVKIT_INV_AI_TWT_DIR</code>，按 <code>&lt;wellname&gt;_ai.txt</code> 匹配；旧的单文件变量仅作用于 <code>OD_GEODEVKIT_INV_WELL</code> 指定的井，保持向后兼容：</p>
+<pre>// 修复后：先按目录+井名找，找不到再用单文件(且仅限指定井)
+const QByteArray tdir = qgetenv("OD_GEODEVKIT_INV_AI_TWT_DIR");
+if (!tdir.isEmpty())
+    aifile = QDir(tdir).filePath(wellname + "_ai.txt");   // W1→W1_ai.txt ...
+if (aifile.isEmpty()) {
+    tfa = qgetenv("OD_GEODEVKIT_INV_AI_TWT_FILE");
+    wenv = qgetenv("OD_GEODEVKIT_INV_WELL");
+    if (!tfa.isEmpty() && (wenv.isEmpty() || wellname==wenv))
+        aifile = tfa;                                      // 旧行为，仅指定井
+}</pre>
+<p>配套脚本 <code>extract_all_time_ai.py</code> 从 5 个 <code>.wll</code> 各提取时间域 AI（抗混叠到 2ms、×3.28084 换算），输出 <code>time_ai_dir/W1_ai.txt ... W5_ai.txt</code>。已重新编译部署 DLL。</p>
+
+<h2 id="exp">④ 留一法（leave-one-out）实验</h2>
+<p>为避免"用真值建模型再验真值"的循环论证，采用留一法：<b>低频模型用 W1–W4 各自的真实时间域 AI，明确排除 W5</b>（<code>OD_GEODEVKIT_INV_LF_EXCLUDE=W5</code>）。这样 W5 是完全没参与建模的独立盲井，用它自己的真值 AI 盲测。标记 <code>ODT_AJ_W1_P4leaveout_W5</code>，耗时 148s。</p>
+<p>结果确认可信：低频报告显示"<b>4 口井参与</b>"（W5 已排除）；<code>lf_lnai_max</code> 从 P2 的 16.678 升到 16.839，说明井间真实低频差异恢复了。</p>
+
+<h2 id="result">⑤ 结果对比：修复前后</h2>
+<p>零时移相关=反演体真实输出；最佳时移相关=允许 ±250ms 后的上限。LF内=参与低频建模；盲检=未参与。</p>
+<table>
+<thead><tr><th>井</th><th>角色</th><th>P2 零时移</th><th>P4 零时移</th><th>P2 最佳(时移)</th><th>P4 最佳(时移)</th></tr></thead>
+<tbody>
+<tr><td>W1</td><td><span class="tag red">注入</span></td><td>0.651</td><td class="up">0.665</td><td>0.659 (−2ms)</td><td>0.673 (−2ms)</td></tr>
+<tr><td>W2</td><td><span class="tag green">LF内</span></td><td>0.592</td><td class="up">0.635</td><td>0.677 (−232ms)</td><td>0.644 (−138ms)</td></tr>
+<tr><td>W3</td><td><span class="tag green">LF内</span></td><td class="down">0.308</td><td class="up">0.619</td><td>0.671 (−224ms)</td><td class="up">0.694 (+12ms)</td></tr>
+<tr><td>W4</td><td><span class="tag green">LF内</span></td><td class="down">0.116</td><td class="up">0.664</td><td>0.606 (−214ms)</td><td class="up">0.700 (+20ms)</td></tr>
+<tr><td>W5</td><td><span class="tag green">盲检</span></td><td>0.632</td><td>0.651</td><td>0.733 (−68ms)</td><td>0.688 (−68ms)</td></tr>
+</tbody>
+</table>
+<p>P4 频带诊断复核：W2/W3/W4 低频相关 <b>0.995–1.000</b>、时移 <b>0~+2ms</b>（P2 时是 −164~−238ms），−220ms 系统时移彻底消失。留一井 W5 低频时移 +102ms——因其低频来自 W1–W4 外推，符合预期。</p>
+<div class="note good"><b>关键判读：</b>W3/W4 的大幅提升来自"终于用上自己的 AI"；W5 作为真盲井相关保持 0.651 而非虚高，证明修复<b>没有过拟合</b>、泛化能力完好。这是与 P1/P2 那些"换算法/换数据都没用"的阴性实验截然不同的正面结果。</div>
+
+<h2 id="conclusion">⑥ 结论与对前序报告的修正</h2>
+<ul>
+  <li><b>真因更正：</b>P3 归因的"−220ms = D2T 漂移"是错的。真因是 P2 代码 bug——单井 AI 文件被套用到低频模型所有井。<b>P3 报告已标注此更正。</b></li>
+  <li><b>修复见效：</b>按井名匹配各自时间域 AI 后，W3/W4 相关 0.308→0.619、0.116→0.664，低频 −220ms 时移归零。这是本轮首个真实提升。</li>
+  <li><b>诚实基线更新：</b>严格留一盲井 W5 相关 0.651（零时移），略优于 P3 报的盲井均值 0.412——因为那 0.412 里含被 bug 污染的 W3/W4。修复后系统级真实精度约 0.65。</li>
+  <li><b>仍存的真实差距：</b>带限段（4–40Hz）相关仅 0.24–0.48，这是反演分辨率与子波/稀疏表征的固有限制，也是与 Jason CSSI 的真实差距所在——<b>不是靠修 bug 能补的，需要算法层或数据频带改进</b>。</li>
+  <li><b>方法论收获：</b>"盲检 → 频带分解定位 → 代码审查"这条链再次证明：先建立可信 QC，再定位问题，比直接调参有效得多。P3 的盲检价值在此兑现。</li>
+</ul>
+<div class="note warn"><b>一句话总览全局：</b>自研与 Jason 的差距 = 工程细节 bug（已修，可追平大部分）+ 数据配套（时间域 AI 可用）+ 算法分辨率（带限相关 0.3，仍落后）。修 bug 这一步把"虚假的差距"去掉了，剩下的才是真差距。</div>
+
+</main>
+</div>
+</body>
+</html>

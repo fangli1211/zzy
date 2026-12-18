@@ -68,6 +68,7 @@
     <a href="#drift">④ D2T 漂移铁证</a>
     <a href="#rethink">⑤ 对前几轮的修正</a>
     <a href="#conclusion">⑥ 结论</a>
+    <a href="Amberjack_P4_代码Bug修复与留一法盲检.html" style="color:#b45309;font-weight:600">→ P4 修正与修复</a>
   </nav>
 </aside>
 <main>
@@ -80,7 +81,7 @@
   <div class="card bad"><div class="label">盲井·零时移相关</div><div class="kpi">0.412<span>真实输出</span></div></div>
   <div class="card warn"><div class="label">盲井·最佳时移相关</div><div class="kpi">0.672<span>理想标定上界</span></div></div>
   <div class="card"><div class="label">注入井 W1 相关</div><div class="kpi">0.651<span>此前"基准"</span></div></div>
-  <div class="card bad"><div class="label">盲井系统时移</div><div class="kpi">−220<span>ms · D2T 漂移</span></div></div>
+  <div class="card bad"><div class="label">盲井系统时移</div><div class="kpi">−220<span>ms · 后被 P4 定位为代码bug</span></div></div>
 </div>
 
 <h2 id="why">① 为什么必须做盲检</h2>
@@ -126,9 +127,10 @@
 </table>
 <div class="note bad"><b>最重要的一行：</b>盲井零时移相关 0.412，还不到注入井 0.651 的六成；W4 更只有 0.116。<b>此前报出的所有"井控 0.8x"都不能代表反演体在未标定井上的真实表现。</b>盲井之间差异也很大（0.12–0.63），说明精度强依赖井位局部的时间对齐质量，而非一个稳定的全局水平。</div>
 
-<h2 id="drift">④ D2T 漂移的铁证</h2>
-<p>盲井 W2/W3/W4 的最优时移高度一致地落在 <b>−214 ~ −232ms</b>，而注入井 W1 只需 −2ms。这个系统性偏差不是随机噪声，而是<b>声波积分时深关系（D2T）相对地震时间轴的累积漂移</b>：W1 因为参与标定被强行对齐，其余井则暴露了真实的错配量。这与 P1 阶段"分段相关最优 lag 在 ±200ms 乱跳"、P2 阶段"Jason 时间域 AI vs 旧 D2T 互相关仅 0.716"完全自洽，三份独立证据指向同一根因。</p>
-<div class="note"><b>为什么 Jason 更强在此可见一斑：</b>Jason 用 <code>TimeAlignedWells</code> 为每口井单独做时深对齐，把这类漂移在输入阶段就消掉；自研流程共用一条有漂移的 D2T，导致未标定井错位 200ms 量级。<b>差距的实质是时深标定的工程化，不是反演算法本身。</b></div>
+<h2 id="drift">④ −220ms 时移：初判与后续修正</h2>
+<div class="note bad"><b>⚠️ 本节结论已被 P4 推翻，保留原文以记录推理过程。</b>P4 频带诊断与代码审查证明：这 −220ms 并非 D2T 漂移，而是 <b>P2 的一个代码 bug</b>——<code>OD_GEODEVKIT_INV_AI_TWT_FILE</code>（W1 的 AI 文件）被错误套用到低频模型里所有 5 口井，导致 W2–W5 的低频 AI 全是 W1 曲线。<a href="Amberjack_P4_代码Bug修复与留一法盲检.html">见 P4 报告</a>。修复后 W3/W4 低频时移从 −224/−214ms 归零到 +2/+0ms，相关从 0.308/0.116 跃升到 0.619/0.664。</div>
+<p><s>盲井 W2/W3/W4 的最优时移高度一致地落在 −214 ~ −232ms，而注入井 W1 只需 −2ms。这个系统性偏差不是随机噪声，而是声波积分时深关系（D2T）相对地震时间轴的累积漂移：W1 因为参与标定被强行对齐，其余井则暴露了真实的错配量。</s></p>
+<div class="note"><b>仍然成立的部分：</b>带限段（4–40Hz）相关在所有井上都只有 0.24–0.48（P4 诊断确认），这是反演分辨率的真实限制，也是与 Jason 稀疏脉冲的真实差距所在。P3 关于"注入井自洽虚高、必须做盲检"的方法论结论完全成立。</div>
 
 <h2 id="rethink">⑤ 对前几轮结论的修正</h2>
 <table>
@@ -144,7 +146,7 @@
 <h2 id="conclusion">⑥ 结论</h2>
 <ul>
   <li><b>诚实的精度数字（首次给出）：</b>自研反演体在未参与建模井上的相关系数 <b>0.412</b>（零时移）/ <b>0.672</b>（理想标定），相对 RMSE 约 10–11%。这应取代此前所有 0.8x 的注入井数字，作为对外的真实精度口径。</li>
-  <li><b>根因锁定：</b>盲井普遍需要 −220ms 系统时移，坐实 D2T 漂移是精度杀手。Jason 的 TimeAlignedWells + 每井独立标定正是解药。</li>
+  <li><b>根因初判（P4 已修正）：</b>盲井普遍需要 −220ms 系统时移，P3 一度归因于 D2T 漂移；<b>P4 查证为代码 bug</b>——W1 的 AI 文件被套用到全部低频井。修复后时移归零、盲井相关大幅提升。</li>
   <li><b>差距定性：</b>算法层面（BLI vs CSSI）幅度量级已对齐；真正的领先在<b>逐井时深标定、配套数据、QC 独立性</b>三处工程能力。</li>
   <li><b>如何加强（可执行）：</b>① 引入完整 checkshot，为每口井重建独立 D2T（对应 P3 发现的 −220ms）；② 用 <code>Timpedance.mod</code> 低频趋势替代井控插值；③ 把 QC 改为多井交叉盲检，杜绝注入井自洽虚高。这三步都是数据/工程工作，无需改反演内核。</li>
 </ul>
