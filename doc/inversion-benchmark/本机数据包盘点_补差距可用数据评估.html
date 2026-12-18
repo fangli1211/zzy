@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>本机数据包盘点 · 补差距可用数据评估</title>
+<style>
+  :root{--bg:#f5f7fa;--panel:#fff;--ink:#1f2937;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;--good:#15803d;--bad:#b91c1c;--warn:#b45309}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.68}
+  .wrap{display:grid;grid-template-columns:230px 1fr;max-width:1480px;margin:0 auto;min-height:100vh}
+  aside{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 20px;background:#eef2f7;border-right:1px solid var(--line)}
+  aside h1{font-size:17px;line-height:1.35;margin:0 0 6px}
+  aside .sub{font-size:12px;color:var(--muted);margin-bottom:22px}
+  nav a{display:block;padding:8px 10px;border-radius:8px;color:#334155;text-decoration:none;font-size:13px;margin-bottom:3px}
+  nav a:hover{background:#dbeafe;color:var(--brand)}
+  main{padding:34px 44px 80px;background:var(--panel)}
+  .eyebrow{display:inline-flex;background:#dbeafe;color:#1e40af;font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px}
+  h2{font-size:23px;margin:34px 0 14px;padding-top:10px;border-top:1px solid var(--line);scroll-margin-top:12px}
+  h3{font-size:17px;margin:24px 0 10px}
+  p{margin:10px 0}
+  .lead{font-size:16px;color:#334155;max-width:980px}
+  .grid{display:grid;gap:16px}.grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+  .card.good{border-left:4px solid var(--good)}.card.bad{border-left:4px solid var(--bad)}.card.warn{border-left:4px solid var(--warn);background:#fffbeb}
+  .kpi{font-size:23px;font-weight:700;line-height:1.2;margin:4px 0}
+  .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13px}
+  th,td{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}
+  th{background:#f8fafc;color:#475569;font-weight:600}tr:hover td{background:#fafcff}
+  .up{color:var(--good);font-weight:600}.down{color:var(--bad);font-weight:600}
+  code{background:#f1f5f9;padding:2px 5px;border-radius:5px;font-size:12px;color:#0f172a}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;margin-right:6px}
+  .tag.green{background:#dcfce7;color:#166534}.tag.red{background:#fee2e2;color:#991b1b}.tag.amber{background:#fef3c7;color:#92400e}.tag.blue{background:#dbeafe;color:#1e40af}
+  .note{background:#f8fafc;border-left:3px solid var(--brand);padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0;font-size:13px}
+  .note.warn{background:#fffbeb;border-left-color:var(--warn)}.note.bad{background:#fef2f2;border-left-color:var(--bad)}.note.good{background:#f0fdf4;border-left-color:var(--good)}
+  ul{margin:10px 0;padding-left:22px}li{margin:6px 0}
+  pre{background:#0f172a;color:#e2e8f0;padding:14px 16px;border-radius:10px;font-size:12px;overflow:auto;line-height:1.5}
+  .rank{font-size:15px;font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+<aside>
+  <h1>本机数据包盘点<br>补差距可用数据评估</h1>
+  <div class="sub">全盘侦察 · 数据条件评估 · 2026-12-18</div>
+  <nav>
+    <a href="#summary">执行摘要</a>
+    <a href="#inventory">① 本机数据全景</a>
+    <a href="#criteria">② 评估判据</a>
+    <a href="#matrix">③ 逐项目评估矩阵</a>
+    <a href="#recommend">④ 推荐与路线</a>
+    <a href="#honest">⑤ 诚实边界</a>
+  </nav>
+</aside>
+<main>
+
+<span class="eyebrow">DATA INVENTORY</span>
+<h2 id="summary" style="border-top:none;margin-top:16px">执行摘要</h2>
+<p class="lead">你问"本机还有没有更好的数据包"。我盘点了 E 盘 Jason 数据包（3GB，含 6+ 个项目）、OpendTect 各工区、CGG 反演包。<b>答案是：有更多数据，但没有一个在"真实井震高频匹配"上比 Amberjack 更好</b>——Amberjack 反而是全包里唯一同时具备 SEG-Y 地震、5 口时间域 AI 真值井、官方子波的项目。P8 卡住的瓶颈（井震高频物理失配、checkshot 不全）是这批数据的共性，不是换项目能绕开的。</p>
+<p class="lead">但有两个项目在<b>特定用途</b>上有独特价值：<b>North_Sea</b>（6 口井 + <b>质量正常的独立子波</b> + 完整层位，工区已导入）——可用来做 Amberjack 那条坏子波做不了的子波验证；<b>synthetic_wedge_AVO</b>（合成楔形模型，9 口井 + 真值速度模型 + 已知子波 + 井震对齐参数）——是检验"算法本身能力上限"的理想沙盒，因为合成数据没有井震物理失配。这恰好能补上 P7/P8 无法定论的一环。</p>
+
+<div class="grid cols-3">
+  <div class="card"><div class="label">Jason 包项目数</div><div class="kpi">6+ <span style="font-size:13px;font-weight:400;color:var(--muted)">个数据集</span></div></div>
+  <div class="card good"><div class="label">最值得用</div><div class="kpi" style="font-size:19px">North_Sea</div></div>
+  <div class="card warn"><div class="label">唯一算法沙盒</div><div class="kpi" style="font-size:19px">synthetic_wedge</div></div>
+</div>
+
+<h2 id="inventory">① 本机数据全景</h2>
+<p>先把"本机有哪些数据"说清楚。真正与反演相关的集中在 E 盘两个来源，其余是软件/演示数据。</p>
+
+<h3>1.1 Jason 数据实例数据包（E:\BaiduNetdiskDownload\Jason 数据实例 数据包\，约 3GB）</h3>
+<table>
+  <tr><th>项目</th><th>井数</th><th>地震数据</th><th>子波</th><th>时间域 AI 真值</th><th>checkshot</th></tr>
+  <tr><td><b>Amberjack_Block109</b> <span class="tag blue">已用</span></td><td>5 (TimeAlignedWells)</td><td>SEG-Y 285MB ✓</td><td>1 条（末端坏点）</td><td><span class="tag green">有 ✓</span></td><td>2 口 (W4/W5)</td></tr>
+  <tr><td><b>North_Sea</b> <span class="tag green">推荐</span></td><td>6 (B/C/F/N/R/S)</td><td>Jason .mod（已导入工区）</td><td><b>1 条（质量正常 ✓）</b></td><td><span class="tag red">无</span>（仅深度域 LAS）</td><td>无</td></tr>
+  <tr><td><b>Blackfoot</b></td><td>13</td><td>Jason .mod</td><td>1 条 (Cos_6-12-60-80)</td><td><span class="tag amber">部分井有 AI-like 段</span></td><td>无</td></tr>
+  <tr><td><b>Alba_ava</b> <span class="tag blue">已用</span></td><td>5</td><td>Jason .mod</td><td>2 条 (near/far)</td><td><span class="tag red">无</span></td><td>无</td></tr>
+  <tr><td><b>AVO_Analysis</b></td><td>9</td><td>Jason .mod + Shuey 属性</td><td>1 条</td><td><span class="tag amber">部分井有 AI-like 段</span></td><td>无</td></tr>
+  <tr><td><b>synthetic_wedge_AVO</b> <span class="tag amber">沙盒</span></td><td>9</td><td>叠前 .gth（17 offset）</td><td>1 条（合成，已知）</td><td><span class="tag green">有真值速度模型</span></td><td>有井震对齐参数 (.jtwts)</td></tr>
+  <tr><td>Wedge2D / synthetic_wedge / Canadian-Reef</td><td>1 / — / 多</td><td>模型/属性</td><td>—</td><td>—</td><td>—</td></tr>
+</table>
+
+<h3>1.2 OpendTect 工区（E:\OpendTectData\）</h3>
+<ul>
+  <li><b>Amberjack_Jason</b> — 本项目主战场，已导入 5 井 + 全部反演体</li>
+  <li><b>NorthSea_Jason / NorthSea_Jason70</b> — 6 井（B–S）已导入，含大量已生成反演体（Align_Ip、GeoStat 系列）。之前做过初步反演对比，但未做严格盲检</li>
+  <li><b>F3_Demo_2023</b> — 公开演示数据（3D 地震 + 井），无 Jason 式时间域 AI 真值</li>
+  <li><b>Radar_GPR_Shihe</b> — 探地雷达数据，与本次反演无关</li>
+</ul>
+
+<h3>1.3 其它</h3>
+<ul>
+  <li>CGG 反演包（E:\BaiduNetdiskDownload\CGG薄储层反演…）— 只有软件安装程序，<b>无数据文件</b></li>
+  <li>两个 3GB 的 Jason 数据包 .rar 是同一份数据的备份副本</li>
+</ul>
+
+<h2 id="criteria">② 评估判据</h2>
+<p>"更好的数据包"必须针对<b>我们要解决的那个问题</b>来定义。当前瓶颈是 P7/P8 锁定的"井震高频物理失配 + 标定数据不全"，所以判据是：</p>
+<ol>
+  <li><b>可靠子波</b> — 有没有质量正常、可用于正演的子波（Amberjack 那条末端 −64 坏点，已判不可用）</li>
+  <li><b>时间域 AI 真值</b> — 有没有独立于反演的井真值做严格盲检（避免注入井自洽虚高）</li>
+  <li><b>完整 checkshot / 时深</b> — 能不能逐井重建时深关系（Amberjack 只有 2 口井有）</li>
+  <li><b>井震高频可匹配</b> — 地震道高频是否真的含井级信息（P8 证明 Amberjack 上这是统计假象）</li>
+  <li><b>可导入性</b> — 能不能直接在 OpendTect/GeoDevKit 里跑（SEG-Y 最友好，Jason .mod 需转换）</li>
+</ol>
+
+<h2 id="matrix">③ 逐项目评估矩阵</h2>
+<table>
+  <tr><th>判据 →</th><th>可靠子波</th><th>时间域AI真值</th><th>完整checkshot</th><th>高频可匹配</th><th>可导入性</th><th>综合</th></tr>
+  <tr><td><b>Amberjack</b></td><td class="down">✗ 坏点</td><td class="up">✓ 5井</td><td class="down">仅2井</td><td class="down">✗ 已证伪</td><td class="up">✓ SEG-Y</td><td>已挖尽</td></tr>
+  <tr><td><b>North_Sea</b></td><td class="up">✓ 正常</td><td class="down">✗</td><td class="down">✗</td><td class="tag amber">未知</td><td class="up">✓ 已导入</td><td class="up">次优</td></tr>
+  <tr><td><b>synthetic_wedge_AVO</b></td><td class="up">✓ 已知</td><td class="up">✓ 真值模型</td><td class="up">✓ 对齐参数</td><td class="up">✓ 合成正演</td><td class="down">✗ .gth需转换</td><td class="up">算法沙盒</td></tr>
+  <tr><td><b>Blackfoot</b></td><td class="up">✓</td><td class="tag amber">部分</td><td class="down">✗</td><td class="tag amber">未知</td><td class="down">✗ .mod</td><td class="tag amber">备选</td></tr>
+  <tr><td><b>Alba_ava / AVO</b></td><td class="up">✓</td><td class="down">✗</td><td class="down">✗</td><td class="tag amber">未知</td><td class="down">✗ .mod</td><td>受限</td></tr>
+</table>
+
+<div class="note warn"><b>关键判断：没有一个真实项目能直接绕开 P8 的瓶颈。</b>Amberjack 的"高频物理失配"很可能不是特例——North_Sea、Blackfoot 等同样是有限频带、单一子波的真实地震，P7/P8 的结论大概率适用。真正能区分"算法能力"与"数据质量"的，只有<b>合成数据</b>。</div>
+
+<h2 id="recommend">④ 推荐与路线</h2>
+
+<h3>🥇 推荐一：North_Sea — 做"子波正确性"的对照实验</h3>
+<p>North_Sea 的最大价值是那条<b>质量正常的独立子波</b>（29 点，主瓣清晰，无坏点），且 6 口井 + 完整层位已在 OpendTect 工区里。这正好补上 P5/P7 的一个悬案：Amberjack 的所有天花板测试都被那条坏子波污染了。在 North_Sea 上可以做一个干净的判定——<b>用一条好子波，井震正演匹配度到底是多少</b>。如果仍然低，则"高频失配是数据共性"被坐实；如果显著高，则说明 Amberjack 的坏子波本身就是瓶颈之一，值得针对性修复。</p>
+<pre># North_Sea 已具备的资产
+井: B C F N R S (6口, LAS + .wll)
+子波: FOR_IMPORT/WAVELET/wavelet.dat (29点, peak@15, 无坏点 ✓)
+层位: FOR_IMPORT/HORIZONS/ a,b,c,d,e,f,f1,f2,f3 + b_depth
+工区: E:\OpendTectData\NorthSea_Jason\ (已导入, 含反演体)
+缺口: 无时间域AI真值、无checkshot → 做不了严格盲检, 但可做井震标定</pre>
+
+<h3>🥈 推荐二：synthetic_wedge_AVO — 算法能力上限沙盒</h3>
+<p>这是全包里唯一能回答"**我们的反演算法在理想数据上到底行不行**"的数据：9 口井、真值速度模型（P-velocity.mod）、已知合成子波、每口井的井震对齐参数（QC_Well*.jtwts）。由于地震是从真值模型正演的，井震高频<b>天然匹配</b>——P7/P8 在真实数据上无法定论的"算法 vs 数据"之争，在这里可以干净地分开。</p>
+<pre># synthetic_wedge_AVO 资产
+真值模型: P-velocity.mod (44MB, 170×170×1501, 3s, 2ms)
+地震: seismic.gth (277MB, 叠前17 offset)
+井: WELLS/well1..9.wll + QC_Well1..9.jtwts (井震对齐参数)
+子波: wavelet.mtr (合成, 已知)
+注意: Jason 专有格式(.gth/.mod/.mtr), OpendTect 需转换才能跑;
+      短期可先用 Python 离线读取真值模型+井曲线做算法验证</pre>
+
+<h3>现实路线建议</h3>
+<ol>
+  <li><b>先做 North_Sea 子波对照</b>（1–2 小时，工区已就绪）——最高性价比，能判定"坏子波是不是 Amberjack 的隐藏瓶颈"。这是唯一可能推翻 P8 终判的实验。</li>
+  <li><b>再做 synthetic_wedge 算法沙盒</b>（需先解决格式转换）——回答"算法能力上限"，决定要不要继续投入算法优化。</li>
+  <li><b>不推荐</b>在 Blackfoot/Alba/AVO 上重复盲检——它们缺真值、缺 checkshot、缺 SEG-Y，投入产出比最低。</li>
+</ol>
+
+<h2 id="honest">⑤ 诚实边界</h2>
+<div class="note bad"><b>必须说清楚的两点：</b><br>① <b>没有"即插即用"的更好数据</b>。Amberjack 仍是唯一能端到端跑 GeoDevKit 反演 + 严格盲检的数据集，其余项目要么缺真值、要么是 Jason 专有格式需转换。<br>② <b>North_Sea 没有时间域 AI 真值</b>，所以它不能给出"盲井精度"这类指标，只能做井震标定/子波验证。指望换到 North_Sea 就把盲井相关从 0.75 提上去是不现实的。</div>
+<p>换句话说：这批数据里没有能让"盲井精度"直接跃升的捷径。但 North_Sea 的好子波 + synthetic_wedge 的真值模型，能帮我们<b>回答 P8 留下的问题</b>——瓶颈到底是 Amberjack 那条坏子波（可修），还是有限频带地震的共性（不可修）。这个答案决定了"补差距"还应不应该继续投入。</p>
+
+<div class="note good"><b>下一步：</b>如果你同意，我直接从推荐一动手——在 North_Sea 上用那条正常子波做井震正演匹配测试，判定坏子波是不是隐藏瓶颈。这一步不需要转换格式、工区已就绪，是当前数据条件下最快能推进的一枪。</div>
+
+</main>
+</div>
+</body>
+</html>
