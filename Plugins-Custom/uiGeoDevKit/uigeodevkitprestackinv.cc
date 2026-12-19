@@ -768,6 +768,11 @@ void uiGeoDevKitPrestackDlg::runInversion()
             ts << QStringLiteral("spatial_coupled=%1\nspatial_mu=%2\nspatial_coupled_iter=%3\n")
                   .arg(prm.spatial_coupled?1:0).arg(prm.spatial_mu,0,'f',4)
                   .arg(prm.spatial_coupled_iter);
+            const double wnear = prm.angles.size()>0 ? prm.angles[0].wavelet_freq_hz : prm.wavelet_freq_hz;
+            const double wfar  = prm.angles.size()>1 ? prm.angles[1].wavelet_freq_hz : prm.wavelet_freq_hz;
+            ts << QStringLiteral("maxdev=%1\nwavelet_near_hz=%2\nwavelet_far_hz=%3\n")
+                  .arg(prm.maxdev,0,'f',4)
+                  .arg(wnear,0,'f',2).arg(wfar,0,'f',2);
             ts << QStringLiteral("ntr_done=%1\nresid_drop_pct=%2\nelapsed_s=%3\n")
                   .arg(res.ntr_done).arg(res.resid_drop_pct,0,'f',3)
                   .arg(res.elapsed_s,0,'f',3);
