@@ -27,7 +27,10 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <tuple>
+
+#include <QRegularExpression>
 
 namespace GeoDevPrestack
 {
@@ -53,6 +56,75 @@ static bool midFromKey( const QString& key, MultiID& mid )
     if ( key.isEmpty() ) return false;
     mid.fromString( key.toUtf8().constData() );
     return !mid.isUdf();
+}
+
+//---- P1 层位文件读取 ----------------------------------------------------
+// 支持两种格式（空白分隔，# 开头为注释）：
+//   A) 四列 "inl crl top_sec bot_sec" —— 按 (inl,crl) 网格坐标映射到道；
+//   B) 两列 "top_sec bot_sec"        —— 按文件行序 = 道序（Alba 52693 道逐道对应）。
+// 读到 top/bot 数组（长度 ntr，无效道填 0），返回解析出的记录数。
+static int readHorizonFile( const QString& path, const Grid3D& grid,
+                            std::vector<double>& top, std::vector<double>& bot,
+                            QString& err )
+{
+    top.assign( grid.ntr(), 0.0 );
+    bot.assign( grid.ntr(), 0.0 );
+    if ( path.isEmpty() ) { err=QStringLiteral("层位文件名为空"); return 0; }
+    QFile f( path );
+    if ( !f.open(QIODevice::ReadOnly|QIODevice::Text) )
+    { err=QStringLiteral("无法打开层位文件: %1").arg(path); return 0; }
+
+    struct Rec { int inl, crl; double tp, bt; };
+    std::vector<Rec> recs;
+    bool fourcol = false;
+    QTextStream ts(&f);
+    while ( !ts.atEnd() )
+    {
+	QString line = ts.readLine().trimmed();
+	if ( line.isEmpty() || line.startsWith(QLatin1Char('#')) ) continue;
+	const QStringList t = line.split( QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts );
+	if ( t.size()<2 ) continue;
+	bool ok1=false, ok2=false;
+	if ( t.size()>=4 )
+	{
+	    const int inl=t[0].toInt(&ok1), crl=t[1].toInt(&ok2);
+	    const double tp=t[2].toDouble(&ok1), bt=t[3].toDouble(&ok2);
+	    if ( ok1 && ok2 ) { recs.push_back({inl,crl,tp,bt}); fourcol=true; }
+	}
+	else
+	{
+	    const double tp=t[0].toDouble(&ok1), bt=t[1].toDouble(&ok2);
+	    if ( ok1 && ok2 ) recs.push_back({0,0,tp,bt});
+	}
+    }
+    if ( recs.empty() ) { err=QStringLiteral("层位文件无有效记录"); return 0; }
+
+    if ( fourcol )
+    {
+	std::map<std::pair<int,int>,std::pair<double,double> > lut;
+	for ( const Rec& r : recs ) lut[{r.inl,r.crl}]={r.tp,r.bt};
+	int nhit=0;
+	for ( int il=0; il<grid.ninl(); il++ )
+	{
+	    const int inl=grid.inl0+il*grid.inlstep;
+	    for ( int ic=0; ic<grid.ncrl(); ic++ )
+	    {
+		const int crl=grid.crl0+ic*grid.crlstep;
+		auto it=lut.find({inl,crl});
+		if ( it==lut.end() ) continue;
+		const size_t t=(size_t)il*grid.ncrl()+ic;
+		top[t]=it->second.first; bot[t]=it->second.second; nhit++;
+	    }
+	}
+	if ( nhit<2 ) { err=QStringLiteral("层位 (inl,crl) 与网格无交集"); return 0; }
+	return nhit;
+    }
+    else
+    {
+	const size_t n=std::min( recs.size(), grid.ntr() );
+	for ( size_t i=0; i<n; i++ ) { top[i]=recs[i].tp; bot[i]=recs[i].bt; }
+	return (int)n;
+    }
 }
 
 static float sampleTrc( const SeisTrc& trc, double t, double st, double sdt )
@@ -376,6 +448,14 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     apar.rho_min = prm.rho_min;
     apar.rho_max = prm.rho_max;
 
+    // P1：层位对齐需要保留 ln 域扰动矩阵 [nparams][ntr*nz]。
+    // 仅在开启层位对齐时分配，避免常规运行额外内存开销。
+    const int np = apar.nparams;
+    std::vector<std::vector<float> > pert;
+    const bool doHorizon = prm.horizon_align && !prm.horizon_file.isEmpty();
+    if ( doHorizon )
+	for ( int p=0; p<np; p++ ) pert.push_back( std::vector<float>(total,0.f) );
+
     double dropSum=0.0; int dropN=0;
     int done=0;
     for ( size_t t=0; t<ntr; t++ )
@@ -402,10 +482,16 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	const double maxdev = std::log( 6.0 );
 	for ( int k=0; k<nz; k++ )
 	{
-	    const double dp = clampD( (double)ar.lnp[k]-(double)lp[k], -maxdev, maxdev );
-	    const double ds = clampD( (double)ar.lns[k]-(double)ls[k], -maxdev, maxdev );
-	    const double dr = clampD( (double)ar.lnr[k]-(double)lr[k], -maxdev, maxdev );
-	    const double zp=std::exp( (double)lp[k]+dp );
+	const double dp = clampD( (double)ar.lnp[k]-(double)lp[k], -maxdev, maxdev );
+	const double ds = clampD( (double)ar.lns[k]-(double)ls[k], -maxdev, maxdev );
+	const double dr = clampD( (double)ar.lnr[k]-(double)lr[k], -maxdev, maxdev );
+	if ( doHorizon )
+	{
+	    pert[0][base+k]=(float)dp;
+	    pert[1][base+k]=(float)ds;
+	    if ( np>=3 ) pert[2][base+k]=(float)dr;
+	}
+	const double zp=std::exp( (double)lp[k]+dp );
 	    const double zs=std::exp( (double)ls[k]+ds );
 	    const double rho=std::exp( (double)lr[k]+dr );
 	    res.zp[base+k]=(float)zp;
@@ -422,6 +508,48 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	if ( ar.resid_drop_pct>-100.0 ) { dropSum+=ar.resid_drop_pct; dropN++; }
 	done++;
 	if ( progress && (done%8)==0 ) progress( done, (int)ntr );
+    }
+
+    // P1：层位引导的扰动对齐后处理（默认关闭）。
+    // 用层位时间把每道扰动沿构造 τ 域对齐、道间平均、映射回，再按 alpha 混合；
+    // 完成后用 exp(lf+pert) 重建 Zp/Zs/ρ，Vp/Vs 随之更新。
+    if ( doHorizon )
+    {
+	QString hErr;
+	std::vector<double> htop, hbot;
+	const int nh = readHorizonFile( prm.horizon_file, grid, htop, hbot, hErr );
+	if ( nh<2 )
+	{
+	    report = QStringLiteral("叠前反演：层位文件无效(%1)，跳过层位对齐").arg(hErr);
+	}
+	else
+	{
+	    GeoDevAVO::HorizonAlignParams hp;
+	    hp.alpha=prm.horizon_alpha; hp.ntau=prm.horizon_ntau;
+	    hp.t0=grid.t0; hp.dt=grid.dt; hp.nz=nz; hp.ntr=(int)ntr; hp.nparams=np;
+	    const int naligned = GeoDevAVO::alignToHorizon( pert, htop, hbot, hp );
+	    res.horizon_ntr = naligned;
+	    if ( naligned>1 )
+	    {
+		for ( size_t t2=0; t2<ntr; t2++ )
+		{
+		    if ( !have[t2] ) continue;
+		    const size_t base2=t2*(size_t)nz;
+		    for ( int k=0; k<nz; k++ )
+		    {
+			const double zp=std::exp( (double)lnp_lf[base2+k]+(double)pert[0][base2+k] );
+			const double zs=std::exp( (double)lns_lf[base2+k]+(double)pert[1][base2+k] );
+			const double rho=np>=3
+			    ? std::exp( (double)lnr_lf[base2+k]+(double)pert[2][base2+k] )
+			    : (double)res.rho[base2+k];
+			res.zp[base2+k]=(float)zp;
+			res.zs[base2+k]=(float)zs;
+			if ( np>=3 ) res.rho[base2+k]=(float)rho;
+			res.vpvs[base2+k]=(float)( zs>0 ? zp/zs : 1.73 );
+		    }
+		}
+	    }
+	}
     }
 
     psMarkStage("stage_inverted");
@@ -485,10 +613,15 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     }
 
     res.ok = true;
+    const QString halignTxt = res.horizon_ntr>0
+	? QStringLiteral("层位对齐: 启用, %1 道, α=%2").arg(res.horizon_ntr).arg(prm.horizon_alpha,0,'f',2)
+	: (doHorizon ? QStringLiteral("层位对齐: 未生效(层位无效)")
+		     : QStringLiteral("层位对齐: 关闭"));
     report = QStringLiteral( "叠前反演 OK：%1 道，%2 角，ρ%3，每角子波 %4 条，残差平均下降 %5% ，耗时 %6 s\n"
 		     "全局子波: %7\n"
 		     "量级: Zp=%8 Zs=%9 Rho=%10 Vp/Vs=%11 (Jason Alba 参照 5.25e6/2.17e6/2214/2.46)\n"
-		     "写回体: %12" )
+		     "%12\n"
+		     "写回体: %13" )
 		.arg(done).arg(nang)
 		.arg(prm.rho_fixed?QStringLiteral("固定"):QStringLiteral("反演"))
 		.arg(n_wave_loaded)
@@ -496,6 +629,7 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 		.arg(res.elapsed_s,0,'f',1)
 		.arg(waveSrc)
 		.arg(mzp,0,'e',3).arg(mzs,0,'e',3).arg(mrho,0,'f',1).arg(mvv,0,'f',3)
+		.arg(halignTxt)
 		.arg(written.isEmpty()?QStringLiteral("无"):written.join(QStringLiteral(", ")));
     res.report = report;
     return true;

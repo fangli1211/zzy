@@ -61,6 +61,8 @@ private:
     void            removeSelectedAngleRow();
     void            waveModeChanged();
     void            pickWaveletFile();
+    void            pickHorizonFile();
+    void            horizonToggled();
     void            runInversion();
     void            writeToSurvey();
     void            updatePreview();
@@ -93,6 +95,11 @@ private:
     QLineEdit*          prefixFld_ = nullptr;
     QLineEdit*          gridRangeFld_ = nullptr;
     QLabel*             gridLbl_ = nullptr;
+    // P1 层位对齐
+    QCheckBox*          horizonChk_ = nullptr;
+    QLineEdit*          horizonFileFld_ = nullptr;
+    QPushButton*        horizonBrowseBtn_ = nullptr;
+    QDoubleSpinBox*     horizonAlphaFld_ = nullptr;
 
     // right panel
     QComboBox*          figCombo_ = nullptr;

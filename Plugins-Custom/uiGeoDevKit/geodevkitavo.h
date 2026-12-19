@@ -91,6 +91,29 @@ bool	invert( const std::vector<AngleTrace>& angles,
 		const AVOParams& prm,
 		AVOResult& res );
 
+//---- P1 层位引导的扰动对齐后处理 ----------------------------------------
+// 来源：Alba 实测经四重验证（打乱层位对照/频率稳健/空间分块/倒U曲线）的
+// 层位对齐正则：把每道扰动沿层位相对时间 τ 重采样 -> 道间平均 -> 映射回
+// 时间域 -> 按 alpha 混合。仅用层位时间(top/bot)构造，不依赖 Jason 成果体。
+struct HorizonAlignParams
+{
+    double	alpha = 0.5;	// 混合权重（Alba 实测倒U最优点 0.5）
+    int		ntau = 80;	// τ 域采样数
+    double	t0 = 0.0;	// 时间窗起点（秒）
+    double	dt = 0.004;	// 采样间隔（秒）
+    int		nz = 0;		// 每道样点数
+    int		ntr = 0;	// 道数
+    int		nparams = 3;	// 扰动参数个数（Zp/Zs/ρ）
+};
+
+/*! 层位对齐后处理，原地修改 pert[p][t*nz+k]（ln 域扰动）。
+    top/bot 长度须为 ntr（秒）；top<=0 或 top>=bot 或 bot<=top 的道跳过。
+    返回实际参与对齐的道数。alpha=0 时为恒等。纯 STL，可独立 selftest。 */
+int	alignToHorizon( std::vector<std::vector<float> >& pert,
+			const std::vector<double>& top,
+			const std::vector<double>& bot,
+			const HorizonAlignParams& prm );
+
 } // namespace GeoDevAVO
 
 #endif

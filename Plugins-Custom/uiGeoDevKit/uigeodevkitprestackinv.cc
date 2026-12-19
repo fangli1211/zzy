@@ -193,6 +193,28 @@ void uiGeoDevKitPrestackDlg::buildUI()
     l4->addRow( QStringLiteral("网格范围(可选)"), gridRangeFld_ );
     left->addWidget( g4 );
 
+    // ⑤ P1 层位对齐后处理（Alba 实测 +0.0217，默认关闭）
+    QGroupBox* g5 = new QGroupBox( QStringLiteral("⑤ 层位对齐后处理（P1 · 可选，默认关闭）") );
+    QFormLayout* l5 = new QFormLayout( g5 );
+    horizonChk_ = new QCheckBox( QStringLiteral("启用层位引导的扰动对齐（需层位文件）") );
+    horizonChk_->setChecked( false );
+    l5->addRow( QStringLiteral(""), horizonChk_ );
+    QHBoxLayout* hrow = new QHBoxLayout;
+    horizonFileFld_ = new QLineEdit;
+    horizonFileFld_->setPlaceholderText( QStringLiteral("层位文件: inl crl top_sec bot_sec 或 top_sec bot_sec") );
+    horizonBrowseBtn_ = new QPushButton( QStringLiteral("浏览…") );
+    hrow->addWidget( horizonFileFld_, 1 ); hrow->addWidget( horizonBrowseBtn_ );
+    l5->addRow( QStringLiteral("层位文件"), hrow );
+    horizonAlphaFld_ = new QDoubleSpinBox;
+    horizonAlphaFld_->setRange( 0.0, 1.0 ); horizonAlphaFld_->setSingleStep( 0.1 );
+    horizonAlphaFld_->setDecimals( 2 ); horizonAlphaFld_->setValue( 0.5 );
+    l5->addRow( QStringLiteral("混合 α"), horizonAlphaFld_ );
+    QLabel* hint = new QLabel( QStringLiteral("提示：Alba 实测 α=0.5 最优；打乱层位对照证明提升来自构造信息。") );
+    hint->setWordWrap( true );
+    hint->setStyleSheet( QStringLiteral("color:#6b7c8f;font-size:11px;") );
+    l5->addRow( QStringLiteral(""), hint );
+    left->addWidget( g5 );
+
     left->addStretch( 1 );
 
     body->addWidget( scroll, 3 );
@@ -253,12 +275,15 @@ void uiGeoDevKitPrestackDlg::buildUI()
     QObject::connect( waveModeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
                       this, &uiGeoDevKitPrestackDlg::waveModeChanged );
     QObject::connect( waveBrowseBtn_, &QPushButton::clicked, this, &uiGeoDevKitPrestackDlg::pickWaveletFile );
+    QObject::connect( horizonBrowseBtn_, &QPushButton::clicked, this, &uiGeoDevKitPrestackDlg::pickHorizonFile );
+    QObject::connect( horizonChk_, &QCheckBox::toggled, this, &uiGeoDevKitPrestackDlg::horizonToggled );
     QObject::connect( runBtn_, &QPushButton::clicked, this, &uiGeoDevKitPrestackDlg::runInversion );
     QObject::connect( writeBtn_, &QPushButton::clicked, this, &uiGeoDevKitPrestackDlg::writeToSurvey );
     QObject::connect( figCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
                       this, &uiGeoDevKitPrestackDlg::showFigure );
     QObject::connect( closeBtn, &QPushButton::clicked, this, &QDialog::close );
     waveModeChanged();
+    horizonToggled();
 }
 
 
@@ -285,6 +310,24 @@ void uiGeoDevKitPrestackDlg::pickWaveletFile()
         QStringLiteral("选择 ODT 子波文件"), QString(),
         QStringLiteral("子波文件 (*.wvlt *.txt);;所有文件 (*)") );
     if ( !fn.isEmpty() ) waveFileFld_->setText( fn );
+}
+
+
+void uiGeoDevKitPrestackDlg::pickHorizonFile()
+{
+    const QString fn = QFileDialog::getOpenFileName( this,
+        QStringLiteral("选择层位文件"), QString(),
+        QStringLiteral("层位文件 (*.txt *.dat *.hor);;所有文件 (*)") );
+    if ( !fn.isEmpty() ) horizonFileFld_->setText( fn );
+}
+
+
+void uiGeoDevKitPrestackDlg::horizonToggled()
+{
+    const bool on = horizonChk_->isChecked();
+    horizonFileFld_->setEnabled( on );
+    horizonBrowseBtn_->setEnabled( on );
+    horizonAlphaFld_->setEnabled( on );
 }
 
 
@@ -486,6 +529,20 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
         if ( !prm.limit_grid )
             err = QStringLiteral("网格范围格式应为 inl0:inl1:step,crl0:crl1:step");
     }
+
+    // P1 层位对齐：环境变量优先（无人值守演示），否则用界面控件
+    const QByteArray henv = qgetenv("OD_GEODEVKIT_HORIZON_ALIGN");
+    const QByteArray fenv = qgetenv("OD_GEODEVKIT_HORIZON_FILE");
+    const QByteArray haenv = qgetenv("OD_GEODEVKIT_HORIZON_ALPHA");
+    prm.horizon_align = henv.isEmpty() ? horizonChk_->isChecked() : (henv.toInt()!=0);
+    prm.horizon_file = fenv.isEmpty() ? horizonFileFld_->text().trimmed()
+                                      : QString::fromLocal8Bit(fenv.constData());
+    if ( !haenv.isEmpty() )
+    {
+        bool ok=false; const double av=haenv.toDouble(&ok);
+        if ( ok ) prm.horizon_alpha=av;
+    }
+    else prm.horizon_alpha = horizonAlphaFld_->value();
 }
 
 

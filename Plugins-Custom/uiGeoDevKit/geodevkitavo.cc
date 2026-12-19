@@ -416,4 +416,112 @@ bool invert( const std::vector<AngleTrace>& angles,
     return true;
 }
 
+//---- P1 层位引导的扰动对齐后处理 ----------------------------------------
+// 算法（与 Alba 实测 p1_thickness_reg.py / p1_perm_test.py 完全一致）：
+//   1) 对每有效道 i，把扰动 m[p][i][k] 在层位相对时间 τ=(t-top)/(bot-top)
+//      处重采样到 [0,1] 的 ntau 个等距 τ 节点 -> curve[i][j]
+//   2) 道间平均 avg[j] = mean_i curve[i][j]  （层位域平均曲线）
+//   3) 对每道每采样点，按 τ_i[k] 从 avg 插值回时间域 -> aligned[i][k]
+//   4) m[p][i][k] = (1-alpha)*m[p][i][k] + alpha*aligned[i][k]
+// 效果：层位同相位的反射结构被强化，层位间随机扰动被压制；
+// 打乱层位或用常量层位时退化为普通平滑，实测提升消失（见报告置换对照）。
+// 在递增序列 x[0..n-1] 上对 y 做线性插值；q 超出范围时钳制到端点。
+// x/y 用裸指针避免逐 τ 节点构造临时 vector（大工区 5 万道 ×80×3 次调用）。
+static float lerpAt( const float* x, const float* y, int n, double q )
+{
+    if ( n<1 ) return 0.f;
+    if ( q<=x[0] ) return y[0];
+    if ( q>=x[n-1] ) return y[n-1];
+    int lo=0, hi=n-1;
+    while ( hi-lo>1 )
+    {
+	const int mid=(lo+hi)/2;
+	if ( x[mid]<=q ) lo=mid; else hi=mid;
+    }
+    const double den=(double)x[hi]-(double)x[lo];
+    const double f = den>1e-12 ? ((double)q-(double)x[lo])/den : 0.0;
+    return (float)( (double)y[lo] + f*((double)y[hi]-(double)y[lo]) );
+}
+
+int alignToHorizon( std::vector<std::vector<float> >& pert,
+                    const std::vector<double>& top,
+                    const std::vector<double>& bot,
+                    const HorizonAlignParams& prm )
+{
+    const int ntr=prm.ntr, nz=prm.nz, ntau=prm.ntau, np=prm.nparams;
+    if ( ntr<1 || nz<4 || ntau<2 || np<1 )
+	return 0;
+    if ( (int)pert.size()<np || (int)top.size()<ntr || (int)bot.size()<ntr )
+	return 0;
+    if ( prm.alpha<=0.0 ) return 0;	// 恒等：不参与
+
+    // 有效道掩码：层位时间在窗内且 top<bot
+    std::vector<unsigned char> valid( ntr, 0 );
+    int nvalid=0;
+    const double tend = prm.t0 + (double)(nz-1)*prm.dt;
+    for ( int i=0; i<ntr; i++ )
+    {
+	const double tp=top[i], bt=bot[i];
+	if ( tp>0.0 && bt>tp && tp>=prm.t0-1e-6 && tp<=tend+1e-6 )
+	{ valid[i]=1; nvalid++; }
+    }
+    if ( nvalid<2 ) return 0;
+
+    // τ 节点（0..1）与每道的时间轴
+    std::vector<float> tau( ntau );
+    for ( int j=0; j<ntau; j++ ) tau[j]=(float)j/(float)(ntau-1);
+
+    for ( int p=0; p<np; p++ )
+    {
+	std::vector<float>& m = pert[p];
+	if ( (int)m.size() < ntr*nz ) continue;
+
+	// 1) 每道 -> τ 域曲线
+	std::vector<float> curve( (size_t)nvalid*ntau, 0.f );
+	std::vector<float> taxis( nz );
+	for ( int k=0; k<nz; k++ ) taxis[k]=(float)(prm.t0 + (double)k*prm.dt);
+
+	int vi=0;
+	for ( int i=0; i<ntr; i++ )
+	{
+	    if ( !valid[i] ) continue;
+	    const double tp=top[i], span=(double)bot[i]-tp;
+	    const size_t mb=(size_t)i*(size_t)nz;
+	    const float* mrow = m.data()+mb;
+	    for ( int j=0; j<ntau; j++ )
+	    {
+		const double t = tp + (double)tau[j]*span;
+		curve[(size_t)vi*ntau+j] = lerpAt( taxis.data(), mrow, nz, t );
+	    }
+	    vi++;
+	}
+
+	// 2) 层位域道间平均
+	std::vector<float> avg( ntau, 0.f );
+	for ( int j=0; j<ntau; j++ )
+	{
+	    double s=0.0;
+	    for ( int v=0; v<nvalid; v++ ) s+=(double)curve[(size_t)v*ntau+j];
+	    avg[j]=(float)(s/(double)nvalid);
+	}
+
+	// 3)+4) 映射回时间域并按 alpha 混合
+	const float a=(float)clampD( prm.alpha, 0.0, 1.0 );
+	for ( int i=0; i<ntr; i++ )
+	{
+	    if ( !valid[i] ) continue;
+	    const double tp=top[i], span=(double)bot[i]-tp;
+	    const size_t mb=(size_t)i*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		const double tq=clampD( ((double)taxis[k]-tp)/span, 0.0, 1.0 );
+		const float al=lerpAt( tau.data(), avg.data(), ntau, tq );
+		const size_t idx=mb+(size_t)k;
+		m[idx] = (float)( (1.0-(double)a)*(double)m[idx] + (double)a*(double)al );
+	    }
+	}
+    }
+    return nvalid;
+}
+
 } // namespace GeoDevAVO

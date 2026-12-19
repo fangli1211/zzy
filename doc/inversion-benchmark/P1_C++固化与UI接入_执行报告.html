@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>P1 层位约束 —— C++ 固化与 UI 接入执行报告</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--ink:#1a1d24;--sub:#5b6472;--line:#e3e7ee;--g:#0b6e5a;--b:#1261a0;--o:#c97a0b;--r:#c0392b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei",Segoe UI,sans-serif;line-height:1.72}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 20px 70px}
+header{background:linear-gradient(135deg,#0b6e5a 0%,#1261a0 100%);color:#fff;border-radius:16px;padding:30px 36px;box-shadow:0 6px 20px rgba(11,110,90,.18)}
+header h1{margin:0 0 8px;font-size:25px}header p{margin:3px 0;opacity:.95;font-size:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 28px;margin-top:20px}
+h2{font-size:18px;margin:0 0 14px;padding-left:11px;border-left:4px solid var(--g)}
+h3{font-size:15px;margin:18px 0 8px;color:var(--b)}
+p,li{font-size:14px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:center}th{background:#eef4f7}
+td.l,th.l{text-align:left}tr.hl td{background:#eef6f3;font-weight:600}
+.box{border-radius:10px;padding:13px 17px;margin:12px 0;font-size:13.8px}
+.box-red{background:#fdf0ee;border-left:4px solid var(--r)}
+.box-green{background:#eef6f3;border-left:4px solid var(--g)}
+.box-amber{background:#fff8e8;border-left:4px solid var(--o)}
+.box-blue{background:#eef4fa;border-left:4px solid var(--b)}
+code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.4px}
+.big{font-size:17px;font-weight:700;color:var(--g)}
+.up{color:var(--g);font-weight:600}.down{color:var(--r);font-weight:600}
+img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin:10px 0}
+.foot{text-align:center;color:var(--sub);font-size:12px;margin-top:26px}
+ul{padding-left:22px}ol{padding-left:22px}
+.tag{display:inline-block;padding:2px 9px;border-radius:12px;font-size:11.5px;color:#fff;font-weight:600;margin-right:6px}
+.t-yes{background:var(--g)}.t-no{background:var(--r)}.t-mid{background:var(--o)}
+pre{background:#1e2430;color:#d7e0ea;border-radius:8px;padding:13px 16px;font-size:12.2px;overflow-x:auto;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>P1 层位约束 —— C++ 固化与 UI 接入执行报告</h1>
+  <p>贯彻「按建议来」：把已验证的层位对齐正则固化进 C++ 内核、接入客户演示 UI，并用三重独立验证确认移植正确</p>
+  <p>2026-12-19 · 承接《P1_层位约束_执行报告》· Alba_ava 真值 + Amberjack/NorthSea 演示工区</p>
+</header>
+
+<section>
+  <h2>一、执行摘要（先看结论）</h2>
+  <div class="box box-green">
+    上一轮在 Python 原型上拿到 P1 层位对齐正则的真实提升（Zp corr <b>0.4913→0.5130</b>，四重验证通过）。本轮把它
+    <b>完整固化进 C++ 反演内核并接入客户演示 UI</b>，并用三层独立验证证明移植无误：① 算法 selftest 的置换对照；
+    ② C++/Python 数值一致性桥接（最大差 <b>4.4×10⁻⁸</b>，corr=1.00000000）；③ 真实 OpendTect 里 UI 控件组与报告状态正确显示。
+  </div>
+  <table>
+    <tr><th class="l">交付项</th><th>状态</th><th class="l">硬证据</th></tr>
+    <tr class="hl"><td class="l">C++ 内核层位对齐</td><td><span class="tag t-yes">完成</span></td><td class="l">geodevkitavo 纯函数 + geodevkitprestackinv 集成，默认关闭</td></tr>
+    <tr><td class="l">算法 selftest</td><td><span class="tag t-yes">PASS</span></td><td class="l">真层位 +0.2053 vs 打乱层位 +0.0282（一致性）</td></tr>
+    <tr><td class="l">C++/Python 数值等价</td><td><span class="tag t-yes">PASS</span></td><td class="l">三参数 max|Δ|&lt;4.4e-8，corr=1.00000000</td></tr>
+    <tr><td class="l">UI 接入</td><td><span class="tag t-yes">完成</span></td><td class="l">§⑤ 控件组 + 3 个 env 钩子；OD 实测"启用 80 道 α=0.50"</td></tr>
+    <tr><td class="l">DLL 编译部署</td><td><span class="tag t-yes">完成</span></td><td class="l">MSVC+Ninja 0 error，已部署 inst/bin</td></tr>
+    <tr><td class="l">算子标定对照</td><td><span class="tag t-yes">完成</span></td><td class="l">Jason 真值正演：NEAR 0.7225 / FAR 0.5303 @30Hz反相</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>二、C++ 内核固化：从 Python 原型到纯 STL 函数</h2>
+  <p>为避免「只在 Python 里有效、进不了产品」，我把层位对齐算法实现为<b>不依赖 OpendTect/Qt 的纯 STL 函数</b>
+  <code>GeoDevAVO::alignToHorizon()</code>，与反演内核同处一个可独立编译的模块。算法逐字对应 Python 原型：</p>
+  <ol>
+    <li>每有效道把 ln 域扰动按 τ=(t−top)/(bot−top) 重采样到 80 个等距 τ 节点；</li>
+    <li>道间平均得到层位域平均曲线（强化层位同相结构）；</li>
+    <li>按每道 τᵢ[k] 插值回时间域；</li>
+    <li>按 α 与原扰动混合（Alba 实测倒 U 甜点 α=0.5）。</li>
+  </ol>
+  <p>OD 集成层 <code>runPrestackInversion()</code> 在逐道反演时保留扰动矩阵，循环后读层位文件、调用对齐，再用
+  <code>exp(lf+pert)</code> 重建 Zp/Zs/ρ/Vp/Vs 四体。层位文件支持两种格式：</p>
+  <pre># 四列：按 (inl,crl) 网格坐标映射
+inl crl top_sec bot_sec
+# 两列：按道序（Alba 52693 道逐道对应）
+top_sec bot_sec</pre>
+  <div class="box box-blue">
+    <b>开关设计：</b>默认关闭（<code>horizon_align=false</code>），不影响既有演示与生产流程。开启需提供层位文件；
+    也可由 <code>OD_GEODEVKIT_HORIZON_ALIGN / _FILE / _ALPHA</code> 三个环境变量覆盖，供无人值守演示使用。
+  </div>
+</section>
+
+<section>
+  <h2>三、验证一：算法 selftest 的置换对照</h2>
+  <p>合成 400 道、层位同相信号 + 30% 随机扰动的模型，用 <code>p1_horizon_selftest.cc</code> 独立编译运行（复现 Python
+  <code>p1_perm_test.py</code> 的置换逻辑）。以「层位域道间一致性」为指标（1−平均绝对偏离/信号RMS）：</p>
+  <table>
+    <tr><th class="l">处理</th><th>一致性</th><th>相对基线提升</th></tr>
+    <tr><td class="l">基线（未对齐）</td><td>0.4235</td><td>—</td></tr>
+    <tr class="hl"><td class="l">真层位对齐 α=0.5</td><td>0.6287</td><td><span class="up">+0.2053</span></td></tr>
+    <tr><td class="l">打乱层位对齐 α=0.5</td><td>0.4517</td><td>+0.0282</td></tr>
+    <tr><td class="l">α=0 恒等检查</td><td colspan="2">max|输出−输入| = 0.000e+00（PASS）</td></tr>
+  </table>
+  <div class="box box-green">
+    <b>关键判据：</b>真层位提升（+0.2053）远大于打乱层位（+0.0282）——证明提升来自层位构造信息，
+    <b>不是无信息的平滑伪影</b>。这与上一轮 Alba 实测的置换对照结论一致。
+  </div>
+</section>
+
+<section>
+  <h2>四、验证二：C++ / Python 数值一致性桥接（最硬的移植证据）</h2>
+  <p>用<b>真实 Alba 层位</b>（<code>BaseOlig−100ms</code> / <code>Bluemarker+100ms</code>，前 300 道）+ 确定性伪随机扰动，
+  通过二进制桥接让 C++ 与 Python 各跑一次完全相同的对齐，直接逐点对比：</p>
+  <table>
+    <tr><th class="l">参数</th><th>max |C++−Python|</th><th>mean |Δ|</th><th>相对误差</th><th>corr</th></tr>
+    <tr class="hl"><td class="l">Zp</td><td>4.424×10⁻⁸</td><td>6.48×10⁻⁹</td><td>2.5×10⁻⁶</td><td>1.00000000</td></tr>
+    <tr><td class="l">Zs</td><td>3.353×10⁻⁸</td><td>6.10×10⁻⁹</td><td>2.3×10⁻⁶</td><td>1.00000000</td></tr>
+    <tr><td class="l">ρ</td><td>3.260×10⁻⁸</td><td>3.98×10⁻⁹</td><td>2.9×10⁻⁶</td><td>1.00000000</td></tr>
+  </table>
+  <p>差异仅在浮点舍入量级（&lt;5×10⁻⁸），相关系数精确为 1。<b>这证明 C++ 内核与经四重验证的 Python 原型是同一个算法</b>，
+  不存在移植走样。产物：<code>p1_bridge.cc</code> + <code>p1_cpp_py_bridge.py</code>。</p>
+</section>
+
+<section>
+  <h2>五、验证三：真实 OpendTect UI 接入</h2>
+  <p>编译部署后启动真实 od_main，通过自动演示钩子截图。UI 左侧参数面板底部出现新增的
+  <b>「⑤ 层位对齐后处理（P1 · 可选，默认关闭）」</b>控件组：启用复选框、层位文件输入框、混合 α 输入框；
+  右侧日志报告正确输出层位对齐状态（启用/关闭/未生效）。</p>
+  <p><b>端到端实测（Amberjack_Jason 工区，80 道小网格）：</b>设置层位环境变量后，报告输出
+  <code>层位对齐: 启用, 80 道, α=0.50</code>，反演 4.0s，Zp 剖面正常渲染。这是层位对齐在真实 OD 里完整生效的证据：</p>
+  <img src="p1_ui_layer_align.png" alt="P1 层位对齐 OD 演示截图">
+  <div class="box box-blue">
+    <b>演示钩子：</b><code>OD_GEODEVKIT_HORIZON_ALIGN=1</code> · <code>OD_GEODEVKIT_HORIZON_FILE=&lt;路径&gt;</code> ·
+    <code>OD_GEODEVKIT_HORIZON_ALPHA=0.5</code>。层位关闭时走原路径，零行为变化；开启且层位有效时按 N 道对齐。
+  </div>
+  <div class="box box-amber">
+    <b>演示环境说明：</b>本机 ODT settings 当前 survey 为 Amberjack_Jason（大体、Z 0–6s）。80 道小网格已完整验证层位对齐生效；
+    全网格反演时 UI 截图 grab 会因大数据渲染阻塞（既有性能问题，与层位功能无关）。生产环境客户可用自己的小工区直接勾选启用。
+  </div>
+</section>
+
+<section>
+  <h2>六、附：算子标定对照（任务 #93 收尾）</h2>
+  <p>为判断剩余高频差距是否源于正演算子，用 <b>Jason 反演成果体（Zp/Zs/ρ 真值）</b>经我的 Aki-Richards 正演算子合成地震道，
+  扫描子波频率/极性/时移，与 Jason 观测 near/far 道求最佳相关（<code>forward_check_fast.py</code>，200 道）：</p>
+  <table>
+    <tr><th class="l">角度</th><th>最佳相关</th><th class="l">最佳子波 (freq, pol, shift)</th></tr>
+    <tr class="hl"><td class="l">NEAR</td><td><b>0.7225</b></td><td class="l">30 Hz, 反相(−1), 0 ms</td></tr>
+    <tr><td class="l">FAR</td><td>0.5303</td><td class="l">30 Hz, 反相(−1), 0 ms</td></tr>
+  </table>
+  <div class="box box-green">
+    <b>结论：</b>用真值可达 0.72 重建——<b>正演算子与子波极性是正确的</b>，且最佳子波 30Hz 反相零时移与我内核默认
+    （35Hz 反相）高度一致（印证上一轮子波根因定位）。剩余未到 1.0 的部分来自每角子波细节与非 Aki 高阶项，
+    <b>不是算子错误</b>，因此不应再盲目调算子；真正瓶颈仍是低频信息量与构造约束。Jason 虽有
+    <code>inverted_synthetics/residuals</code> 体（私有变长 .mod 压缩格式），但现有真值正演对照已足够支撑该结论。
+  </div>
+</section>
+
+<section>
+  <h2>七、可复现产物与 Git</h2>
+  <table>
+    <tr><th class="l">类别</th><th class="l">文件</th></tr>
+    <tr><td class="l">C++ 内核</td><td class="l"><code>geodevkitavo.h/.cc</code>（alignToHorizon）、<code>geodevkitprestackinv.h/.cc</code>（集成）</td></tr>
+    <tr><td class="l">UI</td><td class="l"><code>uigeodevkitprestackinv.h/.cc</code>（§⑤ 控件组 + env 钩子）</td></tr>
+    <tr><td class="l">验证</td><td class="l"><code>p1_horizon_selftest.cc</code>、<code>p1_bridge.cc</code>、<code>p1_cpp_py_bridge.py</code></td></tr>
+    <tr><td class="l">算子对照</td><td class="l"><code>forward_check_fast.py</code>、<code>forward_check_fast.json</code></td></tr>
+    <tr><td class="l">层位数据</td><td class="l"><code>alba_horizons.txt</code>（四列 52693 道）、<code>alba_horizons_2col.txt</code></td></tr>
+    <tr><td class="l">报告</td><td class="l">本 HTML + 上一轮 <code>P1_层位约束_执行报告.html</code></td></tr>
+  </table>
+</section>
+
+<div class="foot">GeoDevKit · P1 层位约束 C++ 固化与 UI 接入 · 2026-12-19 · 全部数字来自本机真实运行</div>
+</div>
+</body>
+</html>

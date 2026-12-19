@@ -70,6 +70,14 @@ struct PrestackParams
     double		default_zp = 8.0e6;	// 无井时的常量背景
     double		default_zs = 4.5e6;
     double		default_rho = 2300.0;
+
+    // P1 层位引导的扰动对齐后处理（Alba 实测 Zp corr 0.4913->0.5130，四重验证）
+    // 默认关闭。开启需提供层位文件（每行 "inl crl top_sec bot_sec"）。
+    // 开关与路径也可由环境变量 OD_GEODEVKIT_HORIZON_ALIGN / _FILE / _ALPHA 覆盖。
+    bool		horizon_align = false;
+    QString		horizon_file;
+    double		horizon_alpha = 0.5;
+    int			horizon_ntau = 80;
 };
 
 struct PrestackResult
@@ -82,6 +90,7 @@ struct PrestackResult
     double		resid_drop_pct = 0.0;	// 平均残差下降
     double		elapsed_s = 0.0;
     int			ntr_done = 0;
+    int			horizon_ntr = 0;	// P1：实际参与层位对齐的道数（0=未启用/无有效层位）
     QString		report;
     // M3：写回的四体 MultiID（未写回时为空）
     QString		key_zp, key_zs, key_rho, key_vpvs;
