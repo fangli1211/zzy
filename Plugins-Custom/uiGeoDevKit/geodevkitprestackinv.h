@@ -46,14 +46,16 @@ struct PrestackParams
     float		wavelet_shift = 0.f;
     // 无子波文件时的内置 Ricker：与 Jason Alba 全 3D 独立验证结果对齐
     // （jason_wavelet_parse.json：14 道全反相，32–37Hz，中位 35Hz，零时移）
-    double		wavelet_freq_hz = 35.0;	// 内置 Ricker 主频（Hz）
+    double		wavelet_freq_hz = 30.0;	// 内置 Ricker 主频（Hz），Alba 标定 30Hz 最优
     double		wavelet_polarity = -1.0;	// +1 正相 / -1 反相（已验证为 -1）
     QStringList		wells;		// 用于低频模型的井
     bool		use_well_lf = true;	// true=井控 IDW 低频；false=常量背景
     float		lf_smooth_ms = 120.f;	// 低频平滑 (ms)
     double		idw_power = 2.0;		// IDW 幂
     int			cg_iters = 150;
-    double		lambda = 1.0;		// 与 geodevkitavo 新系数/后向差分同步
+    // P2' 低λ扫描：0.05 在 5001 道子集最优，但全量 52693 道上 0.12 三项指标全面更优
+    // （子集能承受弱正则，全量含远端噪声道需更强约束）。默认取全量稳健值 0.12。
+    double		lambda = 0.12;
     double		output_lp_hz = 0.f;	// >0 输出低通（P5 思想）
     bool		rho_fixed = true;	// M2 固定 ρ；M3=false 反演三参数
 
@@ -83,10 +85,18 @@ struct PrestackParams
     int			horizon_ntau = 80;
 
     // P2 道序空间正则（对标 Python full3d_spatial_inv 邻接平滑，压高频尖峰）
-    // 默认关闭。env: OD_GEODEVKIT_SPATIAL_ALPHA / _WIN 覆盖。
-    bool		spatial_align = false;
-    double		spatial_alpha = 0.3;
-    int			spatial_win = 9;
+    // P2' 标定后默认开启强化版（Alba Zp corr 0.423→0.550）。
+    // env: OD_GEODEVKIT_SPATIAL_ALPHA / _WIN 覆盖。
+    bool		spatial_align = true;
+    double		spatial_alpha = 0.5;
+    int			spatial_win = 5;
+
+    // P2' 目标函数内耦合的块 Jacobi（vs 上面的事后平滑）。
+    // 开启时走 invertCoupled 多道联合求解，与 spatial_align 事后平滑互斥。
+    // env: OD_GEODEVKIT_SPATIAL_COUPLED / _MU / _ITER / _WIN 覆盖。
+    bool		spatial_coupled = false;
+    double		spatial_mu = 0.10;
+    int			spatial_coupled_iter = 6;
 };
 
 struct PrestackResult

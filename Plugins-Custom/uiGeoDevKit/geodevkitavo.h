@@ -34,7 +34,7 @@ struct AVOParams
 {
     int		nparams = 2;		// 2 = Zp/Zs（ρ 固定）；3 = Zp/Zs/ρ（M3）
     int		cg_iters = 150;		// 共轭梯度迭代数
-    double	lambda = 1.0;		// 高斯先验正则（后向差分/新系数下重标定）
+    double	lambda = 0.12;		// 高斯先验正则（P2' 全量稳健值；子集可用 0.05）
     double	dt = 0.004;		// 采样间隔（秒），用于低通窗口换算
     double	output_lp_hz = 0.f;	// >0 时对扰动做输出低通（沿用 P5 思想）
     bool	use_const_gamma = true;	// 系数用背景中点 γ（true）或逐样点 γ（false）
@@ -134,6 +134,34 @@ struct SpatialSmoothParams
 int	spatialSmoothPert( std::vector<std::vector<float> >& pert,
 			   const std::vector<unsigned char>& valid,
 			   const SpatialSmoothParams& prm );
+
+//---- P2'：目标函数内耦合的空间正则（块 Jacobi 求解器）-------------------
+// 与后处理不同，把空间先验写进每道的最小二乘目标函数：
+//   min_m Σθ wθ‖Gθm−dθ‖² + λ‖m‖² + μ·deg‖m−m_neighbor‖²
+// 正规方程： (λ+μ·deg)I + ΣθwθGᵀG) m = b + μ·deg·m_neighbor
+// 用块 Jacobi 迭代：固定邻居 → 逐道 CG 解 → 更新 → 再迭代。
+struct CoupledInvertParams
+{
+    double	mu = 0.0;		// 空间耦合强度（对角线增量 μ·deg）
+    double	deg = 2.0;		// 平均邻接度（道序窗口内有效邻居数的中位数）
+    int		niter = 6;		// 块 Jacobi 外迭代数
+    int		win = 9;		// 道序窗口半宽
+    bool		use_jacobi = false;	// false=退化为原逐道独立反演
+};
+
+/*! 多道联合反演：每道一组 angles/lp/ls/lr，输出每道扰动到 pert[p][t*nz+k]。
+    angles[t][a]、lp[t] 等长度须为 ntr；valid[t]!=0 的道参与。
+    返回参与反演的道数；prm.mu<=0 或 use_jacobi=false 时退化为独立反演。
+    纯 STL，可独立 selftest。 */
+int	invertCoupled(
+		const std::vector<std::vector<AngleTrace> >& angles,	// [ntr][nang]
+		const std::vector<std::vector<float> >& lp_lf,		// [ntr][nz]
+		const std::vector<std::vector<float> >& ls_lf,
+		const std::vector<std::vector<float> >& lnr_lf,
+		const std::vector<unsigned char>& valid,
+		const AVOParams& prm,
+		const CoupledInvertParams& cpl,
+		std::vector<std::vector<float> >& pert );	// [nparams][ntr*nz] out
 
 } // namespace GeoDevAVO
 

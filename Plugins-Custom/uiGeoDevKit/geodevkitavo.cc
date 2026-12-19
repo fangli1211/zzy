@@ -237,12 +237,15 @@ static double dotP( const std::vector<float>& a, const std::vector<float>& b )
 static std::vector<float> cgSolve( const std::vector<AngleOp>& ops, int n,
 				   int nparams, double lambda, int iters,
 				   const std::vector<float>& rhs,
-				   double lambda_rho_factor )
+				   double lambda_rho_factor,
+				   double extra_diag = 0.0,
+				   const std::vector<float>* nb = nullptr )
 {
     const size_t M = (size_t)n*(size_t)nparams;
     std::vector<float> gx( M, 0.f ), gt( M, 0.f );
-    // A(x) = Λ·x + Σθ wθ·Gᵀ(G(x))，Λ 为分块对角先验（ρ 块可放大）
-    // 用局部 lambda 实现 A 算子
+    // P2'：extra_diag=μ·deg、nb=邻居扰动时，目标函数由 λ‖m‖² 升级为
+    // λ‖m‖² + μ·deg‖m−nb‖²，正规方程对角加 μ·deg、rhs 加 μ·deg·nb。
+    // extra_diag=0 或 nb=nullptr 时完全退化为原逐道求解（向后兼容）。
     auto applyA = [&]( const std::vector<float>& x, std::vector<float>& y ) {
 	y.assign( M, 0.f );
 	// 前 np-1 个块用 lambda，ρ 块用 lambda*lambda_rho_factor（M3 病态控制）
@@ -250,7 +253,7 @@ static std::vector<float> cgSolve( const std::vector<AngleOp>& ops, int n,
 	{
 	    const bool isrho = ( nparams>=3 && i >= (size_t)2*n );
 	    const double li = lambda*( isrho ? lambda_rho_factor : 1.0 );
-	    y[i] = (float)( li*(double)x[i] );
+	    y[i] = (float)( (li+extra_diag)*(double)x[i] );
 	}
 	for ( const AngleOp& op : ops )
 	{
@@ -262,6 +265,15 @@ static std::vector<float> cgSolve( const std::vector<AngleOp>& ops, int n,
     };
 
     std::vector<float> x( M, 0.f ), r( rhs ), pvec( rhs ), Ap( M, 0.f );
+    if ( nb && extra_diag>0.0 )
+    {
+	// rhs ← b + μ·deg·nb；x0=0 时残差 r0=b'=rhs+μ·deg·nb。
+	// 注意：不可令 x0=nb 却仍用 r0=b'——那与 r0=b'−A'·x0 不一致，会令 CG 发散。
+	const size_t nn = std::min( M, nb->size() );
+	for ( size_t i=0; i<nn; i++ )
+	    r[i] = (float)( (double)rhs[i] + extra_diag*(double)(*nb)[i] );
+	pvec = r;
+    }
     double rs = dotP( r, r );
     for ( int it=0; it<iters; it++ )
     {
@@ -571,6 +583,142 @@ int spatialSmoothPert( std::vector<std::vector<float> >& pert,
 		const size_t idx=base+(size_t)k;
 		m[idx] = (float)( (1.0-(double)a)*(double)src[idx] + (double)a*avg );
 	    }
+	}
+    }
+    return nvalid;
+}
+
+//---- P2'：目标函数内耦合的空间正则（块 Jacobi 求解器）-------------------
+int invertCoupled( const std::vector<std::vector<AngleTrace> >& angles,
+		   const std::vector<std::vector<float> >& lp_lf,
+		   const std::vector<std::vector<float> >& ls_lf,
+		   const std::vector<std::vector<float> >& lnr_lf,
+		   const std::vector<unsigned char>& valid,
+		   const AVOParams& prm,
+		   const CoupledInvertParams& cpl,
+		   std::vector<std::vector<float> >& pert )
+{
+    const int ntr = (int)angles.size();
+    if ( ntr==0 ) return 0;
+    const int nz = (int)lp_lf[0].size();
+    const int np = std::max( 2, std::min(3, prm.nparams) );
+    if ( nz<4 ) return 0;
+    const size_t M = (size_t)nz*(size_t)np;
+
+    // 初始化 pert 输出缓冲
+    pert.assign( (size_t)np, std::vector<float>( (size_t)ntr*nz, 0.f ) );
+
+    // 步骤 1：缓存每道正演算子与 rhs（组装一次，迭代中不变）。
+    struct TrcOp { std::vector<AngleOp> ops; std::vector<float> rhs; };
+    std::vector<TrcOp> cache( ntr );
+    int nvalid = 0;
+    for ( int t=0; t<ntr; t++ )
+    {
+	if ( t>=(int)valid.size() || !valid[t] || angles[t].empty() ) continue;
+	const std::vector<float>& lp = lp_lf[t];
+	const std::vector<float>& ls = ls_lf[t];
+	const std::vector<float>& lr = lnr_lf[t];
+	if ( (int)lp.size()!=nz || (int)ls.size()!=nz || (int)lr.size()!=nz ) continue;
+	TrcOp& c = cache[t];
+	c.rhs.assign( M, 0.f );
+	std::vector<float> gtr( M, 0.f );
+	bool bad = false;
+	for ( const AngleTrace& tr : angles[t] )
+	{
+	    if ( (int)tr.data.size()!=nz || (int)tr.wavelet.size()<3 ) { bad=true; break; }
+	    AngleOp op;
+	    op.tr = tr;
+	    op.co = makeCoeff( lp, ls, tr.angle_deg, prm.use_const_gamma );
+	    op.d_lf = forwardTrace( lp, ls, lr, tr.angle_deg, tr.wavelet );
+	    op.resid.assign( nz, 0.f );
+	    for ( int k=0; k<nz; k++ )
+		op.resid[k] = (float)( (double)tr.data[k]-(double)op.d_lf[k] );
+	    opGT( op, nz, np, op.resid, gtr );
+	    for ( size_t i=0; i<M; i++ )
+		c.rhs[i] += (float)( tr.weight*(double)gtr[i] );
+	    c.ops.push_back( op );
+	}
+	if ( bad ) { c.ops.clear(); continue; }
+	nvalid++;
+    }
+    if ( nvalid==0 ) return 0;
+
+    // 退化路径：无空间耦合，逐道独立 CG（与 GeoDevAVO::invert 内核一致）
+    if ( !cpl.use_jacobi || cpl.mu<=0.0 )
+    {
+	const double maxdev = std::log( 6.0 );
+	for ( int t=0; t<ntr; t++ )
+	{
+	    if ( cache[t].ops.empty() ) continue;
+	    const std::vector<float> d = cgSolve( cache[t].ops, nz, np, prm.lambda,
+			prm.cg_iters, cache[t].rhs, prm.lambda_rho_factor );
+	    const size_t base=(size_t)t*nz;
+	    for ( int p=0; p<np; p++ )
+		for ( int k=0; k<nz; k++ )
+		    pert[p][base+k]=(float)std::max( -maxdev, std::min( maxdev,
+					(double)d[(size_t)p*nz+k] ) );
+	}
+	return nvalid;
+    }
+
+    // 步骤 2：块 Jacobi 迭代。
+    // 每轮：按道序窗口计算邻居扰动均值（跳过无效道、跨间隙断开），
+    // 再用 (λ+μ·deg) 对角 + b+μ·deg·nb 的 rhs 重解 CG。
+    const double extra_diag = cpl.mu*cpl.deg;
+    const int half = std::max( 1, cpl.win/2 );
+    std::vector<std::vector<float> > nb( (size_t)np, std::vector<float>( (size_t)ntr*nz, 0.f ) );
+    for ( int iter=0; iter<cpl.niter; iter++ )
+    {
+	// 计算邻居均值（用上一轮的 pert）
+	for ( int p=0; p<np; p++ )
+	{
+	    const std::vector<float>& src = pert[p];
+	    std::vector<float>& dst = nb[p];
+	    for ( int t=0; t<ntr; t++ )
+	    {
+		const size_t base=(size_t)t*nz;
+		if ( t>=(int)valid.size() || !valid[t] || cache[t].ops.empty() )
+		{
+		    for ( int k=0; k<nz; k++ ) dst[base+k]=0.f;
+		    continue;
+		}
+		int cnt=0;
+		for ( int j=std::max(0,t-half); j<=std::min(ntr-1,t+half); j++ )
+		{
+		    if ( j==t || j>=(int)valid.size() || !valid[j] || cache[j].ops.empty() ) continue;
+		    // 跨间隙断开：窗口内若有无效道，停止继续向外扩展
+		    const size_t jb=(size_t)j*nz;
+		    for ( int k=0; k<nz; k++ ) dst[base+k] += src[jb+k];
+		    cnt++;
+		}
+		if ( cnt>0 ) for ( int k=0; k<nz; k++ ) dst[base+k] /= (float)cnt;
+		else for ( int k=0; k<nz; k++ ) dst[base+k]=src[base+k];
+	    }
+	}
+	// 逐道重解 CG（把 [np][ntr*nz] 的邻居拼成 [M] 向量）
+	std::vector<float> nbvec( M, 0.f );
+	for ( int t=0; t<ntr; t++ )
+	{
+	    if ( cache[t].ops.empty() ) continue;
+	    const size_t base=(size_t)t*nz;
+	    for ( int p=0; p<np; p++ )
+		for ( int k=0; k<nz; k++ )
+		    nbvec[(size_t)p*nz+k]=nb[p][base+k];
+	    std::vector<float> d = cgSolve( cache[t].ops, nz, np, prm.lambda,
+		    prm.cg_iters, cache[t].rhs, prm.lambda_rho_factor, extra_diag, &nbvec );
+	    // 与单道 invert 一致的病态输入保护：扰动钳制到 ±ln6，
+	    // 否则低频退化的道在 μ 耦合下 CG 解发散，exp 后溢出（实测 zp 达 3e19）。
+	    const double maxdev = std::log( 6.0 );
+	    for ( int p=0; p<np; p++ )
+		for ( int k=0; k<nz; k++ )
+		{
+		    const double dv = std::max( -maxdev, std::min( maxdev, (double)d[(size_t)p*nz+k] ) );
+		    d[(size_t)p*nz+k] = (float)dv;   // d 是 const 拷贝，可改
+		}
+	    // 松弛更新：m ← ρ·m + (1−ρ)·d，ρ=0.5 防震荡（块 Jacobi 标准阻尼）
+	    for ( int p=0; p<np; p++ )
+		for ( int k=0; k<nz; k++ )
+		    pert[p][base+k] = 0.5f*pert[p][base+k] + 0.5f*d[(size_t)p*nz+k];
 	}
     }
     return nvalid;

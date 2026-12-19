@@ -611,8 +611,19 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     const bool doHorizon = prm.horizon_align && !prm.horizon_file.isEmpty();
     // P2：空间正则与层位对齐共用 pert 扰动矩阵，任一开启即分配
     const bool doSpatial = prm.spatial_align && prm.spatial_alpha>0.0;
-    if ( doHorizon || doSpatial )
+    // P2'：目标函数内耦合（块 Jacobi）。与事后平滑互斥，优先于 doSpatial。
+    const bool doCoupled = prm.spatial_coupled && prm.spatial_mu>0.0;
+    if ( doHorizon || doSpatial || doCoupled )
 	for ( int p=0; p<np; p++ ) pert.push_back( std::vector<float>(total,0.f) );
+
+    // P2'：耦合求解需要把每道数据收集成二维结构（[ntr][nang] angles）
+    std::vector<std::vector<GeoDevAVO::AngleTrace> > angles_all;
+    std::vector<std::vector<float> > lp_all, ls_all, lr_all;
+    if ( doCoupled )
+    {
+	angles_all.resize( ntr );
+	lp_all.resize( ntr ); ls_all.resize( ntr ); lr_all.resize( ntr );
+    }
 
     double dropSum=0.0; int dropN=0;
     int done=0;
@@ -631,6 +642,11 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	std::vector<float> lp( lnp_lf.begin()+base, lnp_lf.begin()+base+nz );
 	std::vector<float> ls( lns_lf.begin()+base, lns_lf.begin()+base+nz );
 	std::vector<float> lr( lnr_lf.begin()+base, lnr_lf.begin()+base+nz );
+	if ( doCoupled )
+	{
+	    angles_all[t] = angles;
+	    lp_all[t] = lp; ls_all[t] = ls; lr_all[t] = lr;
+	}
 	GeoDevAVO::AVOResult ar;
 	if ( !GeoDevAVO::invert( angles, lp, ls, lr, apar, ar ) )
 	    continue;
@@ -668,6 +684,20 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	if ( progress && (done%8)==0 ) progress( done, (int)ntr );
     }
 
+    // P2'：目标函数内耦合（块 Jacobi）——替代逐道独立 CG + 事后平滑。
+    // 把空间先验写进正规方程： (λ+μ·deg)I m = b + μ·deg·m_neighbor，
+    // 每轮固定邻居重解 CG，多轮迭代收敛到全局耦合解。
+    int coupled_ntr = 0;
+    if ( doCoupled )
+    {
+	GeoDevAVO::CoupledInvertParams cpl;
+	cpl.mu = prm.spatial_mu; cpl.deg = 2.0;
+	cpl.niter = prm.spatial_coupled_iter;
+	cpl.win = prm.spatial_win; cpl.use_jacobi = true;
+	coupled_ntr = GeoDevAVO::invertCoupled( angles_all, lp_all, ls_all, lr_all,
+					       have, apar, cpl, pert );
+    }
+
     // P1：层位引导的扰动对齐后处理（默认关闭）。
     // 用层位时间把每道扰动沿构造 τ 域对齐、道间平均、映射回，再按 alpha 混合。
     if ( doHorizon )
@@ -689,9 +719,9 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     }
 
     // P2：道序空间正则后处理（默认关闭）。层位对齐之后再平滑，二者可叠加。
-    // 邻接平均只作用于 ln 域扰动，不动低频背景，压掉逐道 CG 的高频尖峰。
+    // 耦合模式(doCoupled)已把空间先验写进目标函数，跳过此处的事后平滑。
     int spatial_ntr = 0;
-    if ( doSpatial )
+    if ( doSpatial && !doCoupled )
     {
 	GeoDevAVO::SpatialSmoothParams sp;
 	sp.alpha=prm.spatial_alpha; sp.win=prm.spatial_win;
@@ -699,8 +729,8 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	spatial_ntr = GeoDevAVO::spatialSmoothPert( pert, have, sp );
     }
 
-    // 统一重建：只要启用了层位对齐或空间正则，就用后处理后的 pert 重建四体。
-    if ( doHorizon || doSpatial )
+    // 统一重建：只要启用了层位对齐/空间正则/耦合，就用后处理后的 pert 重建四体。
+    if ( doHorizon || doSpatial || doCoupled )
     {
 	for ( size_t t2=0; t2<ntr; t2++ )
 	{
@@ -786,10 +816,14 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	? QStringLiteral("层位对齐: 启用, %1 道, α=%2").arg(res.horizon_ntr).arg(prm.horizon_alpha,0,'f',2)
 	: (doHorizon ? QStringLiteral("层位对齐: 未生效(层位无效)")
 		     : QStringLiteral("层位对齐: 关闭"));
-    const QString spatialTxt = spatial_ntr>0
-	? QStringLiteral("空间正则: 启用, %1 道, α=%2, win=%3")
-	    .arg(spatial_ntr).arg(prm.spatial_alpha,0,'f',2).arg(prm.spatial_win)
-	: QStringLiteral("空间正则: 关闭");
+    const QString spatialTxt = doCoupled
+	? QStringLiteral("空间正则: 目标函数内耦合(块Jacobi), %1 道, μ=%2, %3轮, win=%4")
+	    .arg(coupled_ntr).arg(prm.spatial_mu,0,'f',3)
+	    .arg(prm.spatial_coupled_iter).arg(prm.spatial_win)
+	: (spatial_ntr>0
+	    ? QStringLiteral("空间正则: 事后平滑, %1 道, α=%2, win=%3")
+	        .arg(spatial_ntr).arg(prm.spatial_alpha,0,'f',2).arg(prm.spatial_win)
+	    : QStringLiteral("空间正则: 关闭"));
     const QString waveCntTxt = QStringLiteral("文件%1/频率%2")
 	.arg(n_wave_loaded).arg(n_wave_freq);
     report = QStringLiteral( "叠前反演 OK：%1 道，%2 角，ρ%3，每角子波 %4 条，残差平均下降 %5% ，耗时 %6 s\n"

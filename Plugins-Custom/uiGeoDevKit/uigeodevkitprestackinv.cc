@@ -130,7 +130,8 @@ void uiGeoDevKitPrestackDlg::buildUI()
     l2->addRow( QStringLiteral("子波来源"), waveModeCombo_ );
     waveFreqFld_ = new QDoubleSpinBox;
     waveFreqFld_->setRange( 5.0, 120.0 ); waveFreqFld_->setSingleStep( 5.0 );
-    waveFreqFld_->setValue( 35.0 ); waveFreqFld_->setSuffix( QStringLiteral(" Hz") );
+    // P2 标定：Alba 正向标定 near/far 均 30Hz 反相最优（forward_check_fast.json）
+    waveFreqFld_->setValue( 30.0 ); waveFreqFld_->setSuffix( QStringLiteral(" Hz") );
     l2->addRow( QStringLiteral("内置主频"), waveFreqFld_ );
     wavePolarityCombo_ = new QComboBox;
     wavePolarityCombo_->addItems( QStringList()
@@ -167,7 +168,8 @@ void uiGeoDevKitPrestackDlg::buildUI()
     QFormLayout* l4 = new QFormLayout( g4 );
     lambdaFld_ = new QDoubleSpinBox;
     lambdaFld_->setRange( 0.0, 100.0 ); lambdaFld_->setSingleStep( 0.1 );
-    lambdaFld_->setDecimals( 3 ); lambdaFld_->setValue( 1.0 );
+    // P2' 全量稳健值 0.12（子集可用 0.05，但全量含远端噪声道需更强约束）
+    lambdaFld_->setDecimals( 3 ); lambdaFld_->setValue( 0.12 );
     l4->addRow( QStringLiteral("正则 λ"), lambdaFld_ );
     iterFld_ = new QSpinBox;
     iterFld_->setRange( 20, 1000 ); iterFld_->setValue( 150 );
@@ -600,6 +602,22 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
         bool ok=false; const int wv=swenv.toInt(&ok);
         if ( ok && wv>0 ) prm.spatial_win=wv;
     }
+
+    // P2' 目标函数内耦合（块 Jacobi）：env 覆盖，优先于事后平滑。
+    const QByteArray cenv = qgetenv("OD_GEODEVKIT_SPATIAL_COUPLED");
+    if ( !cenv.isEmpty() ) prm.spatial_coupled = (cenv.toInt()!=0);
+    const QByteArray cmuenv = qgetenv("OD_GEODEVKIT_SPATIAL_MU");
+    if ( !cmuenv.isEmpty() )
+    {
+        bool ok=false; const double mv=cmuenv.toDouble(&ok);
+        if ( ok && mv>0.0 ) prm.spatial_mu=mv;
+    }
+    const QByteArray citerenv = qgetenv("OD_GEODEVKIT_SPATIAL_ITER");
+    if ( !citerenv.isEmpty() )
+    {
+        bool ok=false; const int iv=citerenv.toInt(&ok);
+        if ( ok && iv>0 ) prm.spatial_coupled_iter=iv;
+    }
 }
 
 
@@ -707,6 +725,9 @@ void uiGeoDevKitPrestackDlg::runInversion()
             ts << QStringLiteral("lambda=%1\nspatial_align=%2\nspatial_alpha=%3\nspatial_win=%4\n")
                   .arg(prm.lambda,0,'f',4).arg(prm.spatial_align?1:0)
                   .arg(prm.spatial_alpha,0,'f',3).arg(prm.spatial_win);
+            ts << QStringLiteral("spatial_coupled=%1\nspatial_mu=%2\nspatial_coupled_iter=%3\n")
+                  .arg(prm.spatial_coupled?1:0).arg(prm.spatial_mu,0,'f',4)
+                  .arg(prm.spatial_coupled_iter);
             ts << QStringLiteral("ntr_done=%1\nresid_drop_pct=%2\nelapsed_s=%3\n")
                   .arg(res.ntr_done).arg(res.resid_drop_pct,0,'f',3)
                   .arg(res.elapsed_s,0,'f',3);
