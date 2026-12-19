@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UI 同数据对比 —— 层位对齐关 vs 开</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--ink:#1a1d24;--sub:#5b6472;--line:#e3e7ee;--g:#0b6e5a;--b:#1261a0;--o:#c97a0b;--r:#c0392b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei",Segoe UI,sans-serif;line-height:1.72}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 20px 70px}
+header{background:linear-gradient(135deg,#0b6e5a 0%,#1261a0 100%);color:#fff;border-radius:16px;padding:30px 36px;box-shadow:0 6px 20px rgba(11,110,90,.18)}
+header h1{margin:0 0 8px;font-size:24px}header p{margin:3px 0;opacity:.95;font-size:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 28px;margin-top:20px}
+h2{font-size:18px;margin:0 0 14px;padding-left:11px;border-left:4px solid var(--g)}
+h3{font-size:15px;margin:18px 0 8px;color:var(--b)}
+p,li{font-size:14px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.4px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:center}th{background:#eef4f7}
+td.l,th.l{text-align:left}tr.hl td{background:#eef6f3;font-weight:600}
+.box{border-radius:10px;padding:13px 17px;margin:12px 0;font-size:13.8px}
+.box-red{background:#fdf0ee;border-left:4px solid var(--r)}
+.box-green{background:#eef6f3;border-left:4px solid var(--g)}
+.box-amber{background:#fff8e8;border-left:4px solid var(--o)}
+.box-blue{background:#eef4fa;border-left:4px solid var(--b)}
+code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.4px}
+.big{font-size:17px;font-weight:700;color:var(--g)}
+.up{color:var(--g);font-weight:600}.down{color:var(--r);font-weight:600}
+img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin:10px 0}
+.foot{text-align:center;color:var(--sub);font-size:12px;margin-top:26px}
+ul{padding-left:22px}ol{padding-left:22px}
+.tag{display:inline-block;padding:2px 9px;border-radius:12px;font-size:11.5px;color:#fff;font-weight:600;margin-right:6px}
+.t-yes{background:var(--g)}.t-no{background:var(--r)}.t-mid{background:var(--o)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>UI 同数据对比 —— 层位对齐「关」vs「开」</h1>
+  <p>在真实 OpendTect 叠前 AVO 演示 UI 上，用<b>同一份数据、同一网格、同一参数</b>跑两遍，唯一差别是层位对齐后处理开关</p>
+  <p>2026-12-19 · 数据 Amberjack_Jason 工区 · 80 道 × 2 角 × 3001 样点 · α=0.50</p>
+</header>
+
+<section>
+  <h2>一、结论先行</h2>
+  <div class="box box-green">
+    两版都在 UI 里<b>真实跑通</b>（各 3.9 s），并各自导出了完整的 Zp/Zs/ρ/Vp/Vs 结果体。层位对齐开启后，
+    最显著的变化是<b>把病态的高频扰动压平</b>：Vp/Vs 从 <b class="down">39.3</b> 拉回到 <b class="up">14.9</b>，
+    Zp 均值从 2.63e7 降到 1.93e7，Zs 从 4.25e6 降到 2.75e6；ρ 因固定不变。数值上两版高度相关（Zp 0.94 / Vp-Vs 0.90），
+    说明层位对齐是<b>受控的构造一致性正则</b>，而非推倒重来。
+  </div>
+  <div class="box box-amber">
+    <b>必须说清的边界：</b>这是<b>同一软件内的开关对比</b>，证明的是「层位对齐开关在 UI 上真实生效、效果可量化」。
+    它<b>不是</b>「谁更接近地下真值」的判定——本演示用的是合成层位文件 + 两个近似的角度体，没有独立真值。
+    「接近 Jason 真值」的证据来自上一轮 Alba 真值实验（Zp corr 0.4913→0.5130，四重验证），请勿把本页数字当成那一条。
+  </div>
+</section>
+
+<section>
+  <h2>二、公平性核对：两版只有「一个变量」不同</h2>
+  <p>从两版导出的元数据逐项比对，除层位对齐相关字段外完全一致：</p>
+  <table>
+    <tr><th class="l">参数</th><th>版A（关）</th><th>版B（开）</th><th>是否一致</th></tr>
+    <tr><td class="l">survey / 数据体</td><td colspan="2">Amberjack_Jason（同工区同角度体）</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr><td class="l">网格范围</td><td colspan="2">inl 2171–2175 / crl 6005–6020 = 80 道</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr><td class="l">采样</td><td colspan="2">nz=3001 · t0=0 · dt=2 ms</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr><td class="l">角度 / 迭代</td><td colspan="2">2 角（8°,30°）· CG 40 次</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr><td class="l">子波</td><td colspan="2">内置 Ricker 35 Hz 反相，零时移</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr><td class="l">ρ 处理 / alpha</td><td colspan="2">ρ 固定 · α=0.50</td><td><span class="tag t-yes">一致</span></td></tr>
+    <tr class="hl"><td class="l">层位对齐开关</td><td><span class="tag t-no">关闭</span>(ntr=0)</td><td><span class="tag t-yes">启用</span>(ntr=80)</td><td><span class="tag t-mid">唯一变量</span></td></tr>
+  </table>
+  <p style="color:#5b6472;font-size:13px">耗时 A=3.914 s / B=3.879 s（对齐后处理只多消耗约几十毫秒，可忽略）。</p>
+</section>
+
+<section>
+  <h2>三、两版 UI 实测截图</h2>
+  <div class="grid2">
+    <div>
+      <h3>版A · 层位对齐关</h3>
+      <img src="ui_compare_A_off.png" alt="A off">
+    </div>
+    <div>
+      <h3>版B · 层位对齐开 α=0.50</h3>
+      <img src="ui_compare_B_on.png" alt="B on">
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>四、数值对比结果</h2>
+  <table>
+    <tr><th class="l">属性</th><th>A 均值（关）</th><th>B 均值（开）</th><th>均值变化</th><th>相关系数</th><th>|差|均值</th><th>变化道占比</th></tr>
+    <tr class="hl"><td class="l">Zp</td><td>2.633e7</td><td>1.928e7</td><td class="down">−26.8%</td><td>0.943</td><td>9.70e6</td><td>99.9%</td></tr>
+    <tr><td class="l">Zs</td><td>4.254e6</td><td>2.753e6</td><td class="down">−35.3%</td><td>0.808</td><td>1.73e6</td><td>100%</td></tr>
+    <tr><td class="l">ρ</td><td>2129.6</td><td>2129.6</td><td>0.0%</td><td>1.000</td><td>0</td><td>0%</td></tr>
+    <tr class="hl"><td class="l">Vp/Vs</td><td>39.28</td><td>14.93</td><td class="up">−62.0%（回归合理）</td><td>0.901</td><td>26.3</td><td>100%</td></tr>
+  </table>
+  <p>ρ 完全不变符合预期（本配置固定密度）；其余三属性形态高度相关但幅度被系统性压低，这正是层位域道间平均
+  「强化同相、抑制道间高频扰动」的数学表现。</p>
+  <img src="ui_compare_magnitude.png" alt="magnitude">
+</section>
+
+<section>
+  <h2>五、剖面差异可视化</h2>
+  <h3>Zp：关（左）/ 开（中）/ 差值（右）</h3>
+  <img src="ui_compare_zp.png" alt="zp diff">
+  <p>关版可见密集的水平高频条纹（病态扰动）；开版被层位对齐压平，能量更集中在层位同相结构；差值图近似均匀，
+  表明压制是系统性的而非局部伪影。</p>
+  <h3>Vp/Vs：关（左）/ 开（中）/ 差值（右）</h3>
+  <img src="ui_compare_vpvs.png" alt="vpvs diff">
+  <p>关版 Vp/Vs 均值高达 39（两角度体近似导致 AVO 病态），开版降到 14.9。注意：14.9 仍高于健康值（≈2），
+  根因是演示角度体本身信息不足，层位对齐只能稳定、无法凭空补出缺失的角度信息。</p>
+</section>
+
+<section>
+  <h2>六、怎么解读这组对比（给客户演示的话术）</h2>
+  <ol>
+    <li><b>可说：</b>「同一个体、同一个网格，打开层位对齐后，反演结果被构造信息约束得更稳定——病态的 Vp/Vs 39 被拉回 15，
+    Zp/Zs 高频噪声被压制，且处理几乎不增加耗时。」</li>
+    <li><b>可说：</b>「这个开关有清晰的物理解释：把扰动沿层位拉齐再平均，强化同相结构、抑制道间扰动。」</li>
+    <li><b>不能说：</b>「这证明我们比 Jason 准」——本页没有真值，正确性证据来自 Alba 独立盲测那一组。</li>
+    <li><b>建议演示顺序：</b>先跑关版让客户看到病态条纹 → 现场勾选层位对齐 → 再跑开版看条纹被压平，对比最直观。</li>
+  </ol>
+  <div class="box box-blue">
+    技术备注：为支持本次对比，在 UI 反演末尾新增了结果导出钩子 <code>OD_GEODEVKIT_PRESTACK_DUMP</code>，
+    把 Zp/Zs/ρ/Vp/Vs 四体导出为 float32 二进制 + 元数据。此钩子仅用于无人值守对比/QA，默认不启用，不影响正常演示。
+  </div>
+</section>
+
+<div class="foot">GeoDevKit · OpendTect v8.1 · 层位对齐 UI 开关对比 · 2026-12-19</div>
+</div>
+</body>
+</html>

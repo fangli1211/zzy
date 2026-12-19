@@ -614,6 +614,46 @@ void uiGeoDevKitPrestackDlg::runInversion()
         .arg(res.ntr_done).arg(na).arg(res.resid_drop_pct,0,'f',1)
         .arg(res.elapsed_s,0,'f',1)
         .arg(mzp,0,'e',3).arg(mzs,0,'e',3).arg(mrho,0,'f',1).arg(mvv,0,'f',3) );
+
+    // 无人值守对比钩子：把结果体导出为 float32 二进制 + 元数据，
+    // 供"层位对齐关/开"两版在同一数据上做严格数值对比。
+    const QByteArray dumpenv = qgetenv( "OD_GEODEVKIT_PRESTACK_DUMP" );
+    if ( !dumpenv.isEmpty() )
+    {
+        const QString ddir = QString::fromLocal8Bit( dumpenv.constData() );
+        QDir().mkpath( ddir );
+        auto dumpVec = [&ddir]( const char* nm, const std::vector<float>& v ){
+            QFile f( ddir + QStringLiteral("/") + QString::fromUtf8(nm) );
+            if ( f.open(QIODevice::WriteOnly) )
+                f.write( reinterpret_cast<const char*>(v.data()),
+                         (qint64)v.size()*(qint64)sizeof(float) );
+        };
+        dumpVec("zp.bin", res.zp);
+        dumpVec("zs.bin", res.zs);
+        dumpVec("rho.bin", res.rho);
+        dumpVec("vpvs.bin", res.vpvs);
+        QFile mf( ddir + QStringLiteral("/meta.txt") );
+        if ( mf.open(QIODevice::WriteOnly|QIODevice::Text) )
+        {
+            QTextStream ts(&mf);
+            ts << QStringLiteral("inl0=%1\ninl1=%2\ninlstep=%3\n")
+                  .arg(res.grid.inl0).arg(res.grid.inl1).arg(res.grid.inlstep);
+            ts << QStringLiteral("crl0=%1\ncrl1=%2\ncrlstep=%3\n")
+                  .arg(res.grid.crl0).arg(res.grid.crl1).arg(res.grid.crlstep);
+            ts << QStringLiteral("nz=%1\nt0=%2\ndt=%3\nntr=%4\ntotal=%5\n")
+                  .arg(res.grid.nz).arg(res.grid.t0,0,'f',6)
+                  .arg(res.grid.dt,0,'f',6).arg((qint64)res.grid.ntr())
+                  .arg((qint64)res.grid.total());
+            ts << QStringLiteral("horizon_align=%1\nhorizon_alpha=%2\nhorizon_ntr=%3\n")
+                  .arg(prm.horizon_align?1:0).arg(prm.horizon_alpha,0,'f',3)
+                  .arg(res.horizon_ntr);
+            ts << QStringLiteral("ntr_done=%1\nresid_drop_pct=%2\nelapsed_s=%3\n")
+                  .arg(res.ntr_done).arg(res.resid_drop_pct,0,'f',3)
+                  .arg(res.elapsed_s,0,'f',3);
+            ts << QStringLiteral("---REPORT---\n") << report << QStringLiteral("\n");
+        }
+        logMsg( QStringLiteral("结果体已导出：%1").arg(ddir) );
+    }
 }
 
 
