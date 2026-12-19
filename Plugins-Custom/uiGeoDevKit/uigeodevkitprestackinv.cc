@@ -345,6 +345,28 @@ void uiGeoDevKitPrestackDlg::refreshLists()
 
     const int prevrows = angleTable_->rowCount();
     angleTable_->setRowCount( 0 );
+
+    // SEG-Y 直读模式：角度体行来自文件路径（Alba 真数据 UI 现场跑）
+    const QByteArray segyenv = qgetenv("OD_GEODEVKIT_SEGY_MODE");
+    if ( !segyenv.isEmpty() && segyenv.toInt()!=0 )
+    {
+        const QString files = QString::fromLocal8Bit(
+            qgetenv("OD_GEODEVKIT_SEGY_FILES").constData() );
+        const QStringList fl = files.split(',', Qt::SkipEmptyParts);
+        const double defang[2] = { 8.5, 30.0 };
+        for ( int i=0; i<fl.size(); i++ )
+        {
+            QString nm = QFileInfo(fl[i].trimmed()).fileName();
+            addAngleRow( nm, fl[i].trimmed(),
+                         i<2 ? defang[i] : 15.0, 1.0 );
+        }
+        if ( fl.size()>=2 )
+            for ( int r=0; r<fl.size() && r<2; r++ )
+                angleTable_->item(r,0)->setCheckState( Qt::Checked );
+        gridLbl_->setText( QStringLiteral("SEG-Y 直读模式：%1 个角度道集文件").arg(fl.size()) );
+        return;
+    }
+
     // 默认角度猜测：含 near/angle1/far 名字的体分配 8°/30°，其余 15°/25°
     int added = 0;
     for ( const auto& p : seislist_ )

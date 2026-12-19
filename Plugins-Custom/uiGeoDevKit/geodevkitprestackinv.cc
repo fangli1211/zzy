@@ -58,6 +58,89 @@ static bool midFromKey( const QString& key, MultiID& mid )
     return !mid.isUdf();
 }
 
+//---- SEG-Y 直读模式（用于 Alba 真数据在 UI 现场跑，绕过 ODT 体数据库）----
+// 由环境变量 OD_GEODEVKIT_SEGY_MODE=1 触发；此时角度体 key = SEG-Y 文件路径。
+// 只读固定 3600 字节头 + 每道 240 字节头 + ns 个 IEEE-BE float32。
+// 道按文件顺序映射为规整伪网格：inline = 道序号, xline = 1。
+static bool segyMode()
+{
+    const QByteArray v = qgetenv("OD_GEODEVKIT_SEGY_MODE");
+    return !v.isEmpty() && v.toInt()!=0;
+}
+
+static int segyNS()
+{
+    const QByteArray v = qgetenv("OD_GEODEVKIT_SEGY_NS");
+    bool ok=false; const int n=v.toInt(&ok);
+    return ok && n>0 ? n : 151;
+}
+
+static double segyDt()
+{
+    const QByteArray v = qgetenv("OD_GEODEVKIT_SEGY_DT");
+    bool ok=false; const double d=v.toDouble(&ok);
+    return ok && d>0 ? d : 0.004;
+}
+
+static double segyT0()
+{
+    const QByteArray v = qgetenv("OD_GEODEVKIT_SEGY_T0");
+    bool ok=false; const double t=v.toDouble(&ok);
+    return ok ? t : 1.6;
+}
+
+// 读一个 SEG-Y 文件的全部道数据，返回 [ntr][ns]（IEEE-BE -> native）。
+static bool readSegyFile( const QString& path, int ns,
+                          std::vector<std::vector<float> >& out,
+                          int& ntr, QString& err )
+{
+    QFile f( path );
+    if ( !f.open(QIODevice::ReadOnly) )
+    { err = QStringLiteral("无法打开 SEG-Y: %1").arg(path); return false; }
+    const qint64 sz = f.size();
+    const qint64 trbytes = 240 + (qint64)ns*4;
+    if ( sz < 3600 || (sz-3600)%trbytes!=0 )
+    { err = QStringLiteral("SEG-Y 大小与 ns 不符: %1").arg(path); return false; }
+    ntr = (int)((sz-3600)/trbytes);
+    out.assign( ntr, std::vector<float>(ns, 0.f) );
+    f.seek(3600);
+    std::vector<unsigned char> buf( (size_t)trbytes );
+    for ( int i=0; i<ntr; i++ )
+    {
+        if ( f.read((char*)buf.data(), trbytes)!=trbytes )
+        { err = QStringLiteral("SEG-Y 读取截断: %1").arg(path); return false; }
+        const unsigned char* p = buf.data()+240;
+        float* dst = out[i].data();
+        for ( int k=0; k<ns; k++, p+=4 )
+        {
+            // IEEE-BE: p[0] 是最高字节。大端组装成 uint32，再用 memcpy
+            // 把位模式解释为 float（x86 为小端，数值 u 的位模式即 IEEE754 值）。
+            const unsigned int u = ((unsigned int)p[0]<<24)|((unsigned int)p[1]<<16)
+                                 | ((unsigned int)p[2]<<8)|(unsigned int)p[3];
+            float val; std::memcpy(&val, &u, 4);
+            dst[k] = val;
+        }
+    }
+    return true;
+}
+
+// 读低频文件: 3×ns float32（行序 lp/ls/lr，native little-endian）→ 逐样点曲线
+static bool readLFFile( const QString& path, int ns,
+                        std::vector<float>& lp, std::vector<float>& ls,
+                        std::vector<float>& lr, QString& err )
+{
+    QFile f( path );
+    if ( !f.open(QIODevice::ReadOnly) )
+    { err = QStringLiteral("无法打开低频文件: %1").arg(path); return false; }
+    const QByteArray all = f.readAll();
+    if ( all.size() < (qint64)3*ns*4 )
+    { err = QStringLiteral("低频文件大小不足: %1").arg(path); return false; }
+    lp.assign(ns,0.f); ls.assign(ns,0.f); lr.assign(ns,0.f);
+    const float* p = reinterpret_cast<const float*>(all.constData());
+    for ( int k=0; k<ns; k++ ) { lp[k]=p[k]; ls[k]=p[ns+k]; lr[k]=p[2*ns+k]; }
+    return true;
+}
+
 //---- P1 层位文件读取 ----------------------------------------------------
 // 支持两种格式（空白分隔，# 开头为注释）：
 //   A) 四列 "inl crl top_sec bot_sec" —— 按 (inl,crl) 网格坐标映射到道；
@@ -148,6 +231,29 @@ bool getPrestackGrid( const PrestackParams& prm, Grid3D& grid, QString& err )
 	err = QStringLiteral("叠前反演需要至少 2 个角度体");
 	return false;
     }
+    if ( segyMode() )
+    {
+        // 伪网格：inline = 道序号(0..N-1), xline = 1
+        QFile f( prm.angles[0].key );
+        if ( !f.open(QIODevice::ReadOnly) )
+        { err = QStringLiteral("SEG-Y 模式无法打开: %1").arg(prm.angles[0].key); return false; }
+        const int ns = segyNS();
+        const qint64 trbytes = 240 + (qint64)ns*4;
+        const int ntr = (int)((f.size()-3600)/trbytes);
+        if ( ntr<2 )
+        { err = QStringLiteral("SEG-Y 道数不足"); return false; }
+        grid.inl0=0; grid.inl1=ntr-1; grid.inlstep=1;
+        grid.crl0=1; grid.crl1=1; grid.crlstep=1;
+        grid.t0=(float)segyT0(); grid.dt=(float)segyDt(); grid.nz=ns;
+        if ( prm.limit_grid )
+        {
+            grid.inl0=std::max(0,prm.lim_inl0);
+            grid.inl1=std::min(ntr-1,prm.lim_inl1);
+            grid.inlstep=std::max(1,prm.lim_inlstep);
+            if ( grid.inl1<grid.inl0 ) grid.inl1=grid.inl0;
+        }
+        return true;
+    }
     double z0=0, z1=0, dz=0;
     int i0=0,i1=0,is=1,c0=0,c1=0,cs=1;
     if ( !getSeismicInfo( prm.angles[0].key, z0,z1,dz, i0,i1,is, c0,c1,cs, err ) )
@@ -192,6 +298,27 @@ static bool buildLF( const PrestackParams& prm, const Grid3D& grid,
     const size_t total = grid.total();
     std::vector<double> num_zp(total,0.0), num_zs(total,0.0), num_rho(total,0.0), den(total,0.0);
     bool any = false;
+    // SEG-Y 模式：从文件读空间恒定的 3×ns 低频曲线（与 Python 原型同源）
+    if ( segyMode() )
+    {
+        const QByteArray lf = qgetenv("OD_GEODEVKIT_LF_FILE");
+        if ( !lf.isEmpty() )
+        {
+            std::vector<float> lp,ls,lr;
+            if ( !readLFFile(QString::fromLocal8Bit(lf.constData()), grid.nz, lp,ls,lr, err) )
+                return false;
+            if ( (int)lp.size()!=grid.nz )
+            { err = QStringLiteral("低频文件样点数与网格不符"); return false; }
+            lnp.assign(total,0.f); lns.assign(total,0.f); lnr.assign(total,0.f);
+            for ( size_t t=0; t<grid.ntr(); t++ )
+            {
+                const size_t base=t*(size_t)grid.nz;
+                for ( int k=0; k<grid.nz; k++ )
+                { lnp[base+k]=lp[k]; lns[base+k]=ls[k]; lnr[base+k]=lr[k]; }
+            }
+            return true;
+        }
+    }
     if ( prm.use_well_lf )
     {
 	for ( const QString& wn : prm.wells )
@@ -345,88 +472,109 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	return false;
     }
 
-    // 打开所有角度体读取器
-    std::vector<MultiID> mids( nang );
-    std::vector<SeisTrcReader*> rdrs( nang, nullptr );
-    for ( int a=0; a<nang; a++ )
-    {
-	if ( !midFromKey( prm.angles[a].key, mids[a] ) )
-	{
-	    report = QStringLiteral("叠前反演：角度体 %1 MultiID 无效").arg(a);
-	    return false;
-	}
-	rdrs[a] = new SeisTrcReader( mids[a], Seis::Vol );
-	rdrs[a]->forceFloatData();
-	if ( prm.limit_grid )
-	{
-	    // 让读取器在底层直接跳过范围外的道（CBVS 不走全量解压），演示秒级出结果
-	    TrcKeySampling tks;
-	    tks.start_ = BinID(grid.inl0,grid.crl0);
-	    tks.stop_  = BinID(grid.inl1,grid.crl1);
-	    tks.step_  = BinID(grid.inlstep,grid.crlstep);
-	    rdrs[a]->setSelData( new Seis::RangeSelData(tks) );
-	}
-	if ( !rdrs[a]->prepareWork() )
-	{
-	    report = QStringLiteral("叠前反演：角度体 %1 无法打开").arg(a);
-	    for ( auto* r : rdrs ) delete r;
-	    return false;
-	}
-    }
-
-    psMarkStage("stage_opened");
-
-    // 预读每角全部道到按 (il,ic) 索引的缓冲（M2 简化：内存换简单）
     const size_t ntr = grid.ntr();
     std::vector<std::vector<float> > seis( nang );
     for ( int a=0; a<nang; a++ ) seis[a].assign( total, 0.f );
     std::vector<unsigned char> have( ntr, 0 );
-    for ( int a=0; a<nang; a++ )
+
+    if ( segyMode() )
     {
-	if ( prm.limit_grid )
-	{
-	    // 两步读取：先读 info（SelData 在此生效，范围外道自动跳过），
-	    // 只对范围内道读 data，避免全量解压导致演示卡顿。
-	    SeisTrcInfo ti;
-	    SeisTrc trc;
-	    while ( true )
-	    {
-		const int res = rdrs[a]->get( ti );
-		if ( res==0 ) break;
-		if ( res!=1 ) continue;
-		const BinID bid = ti.binID();
-		const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
-		if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
-		const int il=di/grid.inlstep, ic=dc/grid.crlstep;
-		if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
-		trc.info() = ti;
-		if ( !rdrs[a]->getData( trc.data() ) ) continue;
-		const double st=ti.sampling_.start_, sdt=ti.sampling_.step_;
-		const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
-		for ( int k=0; k<nz; k++ )
-		    seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
-		if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
-	    }
-	}
-	else
-	{
-	    SeisTrc trc;
-	    while ( rdrs[a]->get(trc) )
-	    {
-		const BinID bid = trc.info().binID();
-		const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
-		if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
-		const int il=di/grid.inlstep, ic=dc/grid.crlstep;
-		if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
-		const double st=trc.info().sampling_.start_, sdt=trc.info().sampling_.step_;
-		const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
-		for ( int k=0; k<nz; k++ )
-		    seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
-		if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
-	    }
-	}
+        // SEG-Y 直读：每角一个文件，道序 → inline；只把网格范围内道装入 seis。
+        for ( int a=0; a<nang; a++ )
+        {
+            std::vector<std::vector<float> > raw;
+            int nraw=0; QString se;
+            if ( !readSegyFile(prm.angles[a].key, nz, raw, nraw, se) )
+            { report = se; return false; }
+            for ( size_t t=0; t<grid.ntr(); t++ )
+            {
+                const int src = grid.inl0 + (int)t*grid.inlstep; // 道序号
+                if ( src<0 || src>=nraw ) continue;
+                const size_t base = t*(size_t)nz;
+                const float* s = raw[src].data();
+                // SEG-Y 起点即 grid.t0，逐样点直接拷贝
+                for ( int k=0; k<nz; k++ ) seis[a][base+k] = s[k];
+                if ( a==0 ) have[t]=1;
+            }
+        }
     }
-    for ( auto* r : rdrs ) delete r;
+    else
+    {
+        // 打开所有角度体读取器（ODT 原生路径）
+        std::vector<MultiID> mids( nang );
+        std::vector<SeisTrcReader*> rdrs( nang, nullptr );
+        for ( int a=0; a<nang; a++ )
+        {
+            if ( !midFromKey( prm.angles[a].key, mids[a] ) )
+            {
+                report = QStringLiteral("叠前反演：角度体 %1 MultiID 无效").arg(a);
+                return false;
+            }
+            rdrs[a] = new SeisTrcReader( mids[a], Seis::Vol );
+            rdrs[a]->forceFloatData();
+            if ( prm.limit_grid )
+            {
+                TrcKeySampling tks;
+                tks.start_ = BinID(grid.inl0,grid.crl0);
+                tks.stop_  = BinID(grid.inl1,grid.crl1);
+                tks.step_  = BinID(grid.inlstep,grid.crlstep);
+                rdrs[a]->setSelData( new Seis::RangeSelData(tks) );
+            }
+            if ( !rdrs[a]->prepareWork() )
+            {
+                report = QStringLiteral("叠前反演：角度体 %1 无法打开").arg(a);
+                for ( auto* r : rdrs ) delete r;
+                return false;
+            }
+        }
+
+        psMarkStage("stage_opened");
+
+        // 预读每角全部道到按 (il,ic) 索引的缓冲
+        for ( int a=0; a<nang; a++ )
+        {
+            if ( prm.limit_grid )
+            {
+                SeisTrcInfo ti; SeisTrc trc;
+                while ( true )
+                {
+                    const int res = rdrs[a]->get( ti );
+                    if ( res==0 ) break;
+                    if ( res!=1 ) continue;
+                    const BinID bid = ti.binID();
+                    const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
+                    if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
+                    const int il=di/grid.inlstep, ic=dc/grid.crlstep;
+                    if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
+                    trc.info() = ti;
+                    if ( !rdrs[a]->getData( trc.data() ) ) continue;
+                    const double st=ti.sampling_.start_, sdt=ti.sampling_.step_;
+                    const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
+                    for ( int k=0; k<nz; k++ )
+                        seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
+                    if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
+                }
+            }
+            else
+            {
+                SeisTrc trc;
+                while ( rdrs[a]->get(trc) )
+                {
+                    const BinID bid = trc.info().binID();
+                    const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
+                    if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
+                    const int il=di/grid.inlstep, ic=dc/grid.crlstep;
+                    if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
+                    const double st=trc.info().sampling_.start_, sdt=trc.info().sampling_.step_;
+                    const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
+                    for ( int k=0; k<nz; k++ )
+                        seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
+                    if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
+                }
+            }
+        }
+        for ( auto* r : rdrs ) delete r;
+    }
     psMarkStage("stage_read");
 
     // 输出缓冲（M3：增加 rho 密度体）

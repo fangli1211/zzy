@@ -1,0 +1,38 @@
+{
+  "source": "OpendTect UI 现场反演（SEG-Y 直读 Alba near/far）",
+  "compare_to": "Jason Workbench 10.0.2 RockTrace CSSI 真实导出成果体",
+  "ntr_ui": 5001,
+  "ntr_jason": 52466,
+  "ntr_matched": 5001,
+  "window": "1612-2204ms (148 samples)",
+  "horizon_align": "0",
+  "metrics": {
+    "zp": {
+      "corr": 0.42255112528800964,
+      "mean_self": 12737810.0,
+      "mean_jason": 5240632.5,
+      "median_ratio": 0.994530439376831,
+      "rmse_log": 1.4993114471435547,
+      "corr_hp": 0.4486656150552078,
+      "corr_ndiff": 0.2438535839319229
+    },
+    "zs": {
+      "corr": 0.30157843232154846,
+      "mean_self": 3162506.5,
+      "mean_jason": 2196374.0,
+      "median_ratio": 0.9942406415939331,
+      "rmse_log": 0.8541132211685181,
+      "corr_hp": 0.40076594301380664,
+      "corr_ndiff": 0.2887009382247925
+    },
+    "rho": {
+      "corr": 0.5153398513793945,
+      "mean_self": 2221.191162109375,
+      "mean_jason": 2208.4296875,
+      "median_ratio": 1.0025427341461182,
+      "rmse_log": 0.023220006376504898,
+      "corr_hp": 0.14087821713353557,
+      "corr_ndiff": NaN
+    }
+  }
+}

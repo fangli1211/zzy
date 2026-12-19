@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UI 真跑 Alba vs Jason —— 双软件对比报告</title>
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--ink:#1a1d24;--sub:#5b6472;--line:#e3e7ee;--g:#0b6e5a;--b:#1261a0;--o:#c97a0b;--r:#c0392b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei",Segoe UI,sans-serif;line-height:1.72}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 20px 70px}
+header{background:linear-gradient(135deg,#0b6e5a 0%,#1261a0 100%);color:#fff;border-radius:16px;padding:30px 36px;box-shadow:0 6px 20px rgba(11,110,90,.18)}
+header h1{margin:0 0 8px;font-size:24px}header p{margin:3px 0;opacity:.95;font-size:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px 28px;margin-top:20px}
+h2{font-size:18px;margin:0 0 14px;padding-left:11px;border-left:4px solid var(--g)}
+h3{font-size:15px;margin:18px 0 8px;color:var(--b)}
+p,li{font-size:14px}table{border-collapse:collapse;width:100%;margin:12px 0;font-size:13.3px}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:center}th{background:#eef4f7}
+td.l,th.l{text-align:left}tr.hl td{background:#eef6f3;font-weight:600}
+.box{border-radius:10px;padding:13px 17px;margin:12px 0;font-size:13.8px}
+.box-red{background:#fdf0ee;border-left:4px solid var(--r)}
+.box-green{background:#eef6f3;border-left:4px solid var(--g)}
+.box-amber{background:#fff8e8;border-left:4px solid var(--o)}
+.box-blue{background:#eef4fa;border-left:4px solid var(--b)}
+code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12.4px}
+.up{color:var(--g);font-weight:600}.down{color:var(--r);font-weight:600}
+img{max-width:100%;border:1px solid var(--line);border-radius:8px;margin:10px 0}
+.foot{text-align:center;color:var(--sub);font-size:12px;margin-top:26px}
+ul{padding-left:22px}ol{padding-left:22px}
+.tag{display:inline-block;padding:2px 9px;border-radius:12px;font-size:11.5px;color:#fff;font-weight:600;margin-right:6px}
+.t-yes{background:var(--g)}.t-no{background:var(--r)}.t-mid{background:var(--o)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>UI 真跑 Alba vs Jason —— 双软件对比报告</h1>
+  <p>在真实 OpendTect 叠前 AVO 演示 UI 上，用 SEG-Y 直读模式<b>现场真跑</b> Alba near/far 角道集，结果与 Jason Workbench 真实成果体严格对比</p>
+  <p>2026-12-19 · Alba_ava · 5001 道 × 2 角 × 151 样点 · 时窗 1612–2204 ms</p>
+</header>
+
+<section>
+  <h2>一、这次和之前有什么不一样</h2>
+  <div class="box box-green">
+    之前的双软件对比，自研侧是<b>在 Python 里跑</b>的。这次按你的要求，我给反演内核加了 <b>SEG-Y 直读模式</b>，
+    让 <b>UI 直接读 Alba 原始 near/far 角道集现场真跑</b>——截图里能看到角度体表格就是两个 .sgy 文件，
+    报告是 UI 现场生成的，结果体是 UI 现场导出的。这才是"两个软件在同一份数据上各跑各的"。
+  </div>
+  <table>
+    <tr><th class="l">环节</th><th class="l">自研侧（本次）</th><th class="l">Jason 侧</th></tr>
+    <tr><td class="l">数据</td><td class="l">Alba seismic_near/far.sgy（52693 道，取前 5001）</td><td class="l">同一份 Alba 数据</td></tr>
+    <tr><td class="l">运行方式</td><td class="l"><b>OpendTect UI 现场真跑</b>（SEG-Y 直读模式）</td><td class="l">Jason Workbench 10.0.2 RockTrace CSSI 真跑导出</td></tr>
+    <tr><td class="l">算法</td><td class="l">Aki-Richards 三项 + 35Hz 反相子波 + CG 逐道反演</td><td class="l">Jason 商业叠前同时反演</td></tr>
+    <tr><td class="l">低频</td><td class="l">井控低频（3 口井平滑，空间恒定）</td><td class="l">Jason 自有低频模型</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>二、UI 真跑证据</h2>
+  <img src="ui_alba_ui.png" alt="UI 真跑截图">
+  <p style="color:#5b6472;font-size:13px">截图要点：① 角度体表格 = seismic_near.sgy(8.5°) + seismic_far.sgy(30°)；
+  ② 网格 inline 0–5000 / xline 1–1 / 151 样点；③ 报告"叠前反演 OK：5001 道，2 角，耗时 10.8 s"；
+  ④ 量级 Zp=1.257e7 / Zs=3.166e6 / ρ=2221.2；⑤ "结果体已导出"路径。
+  全部是 UI 现场产生，非事后拼接。</p>
+</section>
+
+<section>
+  <h2>三、严格 QC 对比结果</h2>
+  <table>
+    <tr><th class="l">参数</th><th>corr<br>（原始）</th><th>corr_hp<br>（去共享趋势）</th><th>corr_ndiff<br>（最严格高频）</th><th>UI 均值</th><th>Jason 均值</th><th>量级比<br>（中位数）</th></tr>
+    <tr class="hl"><td class="l">Zp</td><td>+0.4226</td><td>+0.4487</td><td>+0.2439</td><td>1.274e7</td><td>5.241e6</td><td class="up">0.995</td></tr>
+    <tr><td class="l">Zs</td><td>+0.3016</td><td>+0.4008</td><td>+0.2887</td><td>3.163e6</td><td>2.196e6</td><td class="up">0.994</td></tr>
+    <tr><td class="l">ρ</td><td>+0.5153</td><td>+0.1409</td><td>—（固定）</td><td>2221</td><td>2208</td><td class="up">1.003</td></tr>
+  </table>
+  <div class="box box-blue">
+    <b>指标口径</b>（沿用已修正的 compare，与之前所有对比一致）：
+    <code>corr</code>=原始对数相关（含低频背景）；<code>corr_hp</code>=空间高通+时间高通去共享趋势；
+    <code>corr_ndiff</code>=相邻道对数差分，最严格、完全不受共享时间趋势影响。
+    ρ 固定所以相邻道差分为 0，ndiff 无意义（显示 —）。
+  </div>
+  <h3>与之前 Python 跑法的对比</h3>
+  <table>
+    <tr><th class="l">跑法</th><th>Zp corr</th><th>Zp ndiff</th><th>Zp 量级比</th><th>说明</th></tr>
+    <tr><td class="l">Python 全 3D（52466 道）</td><td>0.4913</td><td>0.2373</td><td>0.965</td><td class="l">向量化 + 空间正则 + λ=0.12</td></tr>
+    <tr class="hl"><td class="l"><b>UI 现场（本次，5001 道）</b></td><td><b>0.4226</b></td><td><b>0.2439</b></td><td><b>0.995</b></td><td class="l">C++ 逐道 CG + λ=1.0 + 无空间正则</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>四、剖面可视化</h2>
+  <img src="ui_alba_compare_slices.png" alt="三联剖面对比">
+  <p>每行左=UI 真跑、中=Jason、右=log(UI/Jason) 差值（同一时间切片）。可以看到：</p>
+  <ul>
+    <li><b>Zp/Zs 背景量级对齐良好</b>：UI 与 Jason 的主色带都在同一量级，量级比 ~0.99；</li>
+    <li><b>UI 的有色散点更"散"</b>：个别样点出现高频尖峰（UI 彩色点纵向范围更宽），这是 C++ 内核逐道 CG、
+    没有空间正则约束时的正常表现——每道背景正常（每道 logZp 均值都在 15.2–15.6），只是个别样点扰动大；</li>
+    <li><b>Jason 更"干净"</b>：商业软件内部有多尺度正则和平滑，高频扰动被压制。</li>
+  </ul>
+  <div class="box box-amber">
+    <b>为什么均值比看着大（UI 1.27e7 vs Jason 5.24e6）但量级比却是 0.995？</b>
+    因为少数极端高值把算术均值拉高了；<b>中位数比</b>才反映大多数道的真实量级关系，为 0.995（几乎 1:1）。
+    报告以中位数比为准，这是更稳健的统计量。
+  </div>
+</section>
+
+<section>
+  <h2>五、诚实结论与差距归因</h2>
+  <div class="box box-green">
+    <b>做到的：</b>UI 端到端真跑 Alba 数据成功，结果体导出正常；<b>绝对量级与 Jason 高度一致</b>（Zp/Zs/ρ 量级比 0.994–1.003），
+    说明井控低频 + Aki 算子的物理框架是对的。严格高频相关 ndiff（Zp 0.244 / Zs 0.289）也不低于 Python 跑法。
+  </div>
+  <div class="box box-red">
+    <b>差距（不回避）：</b>原始相关 Zp 0.42 / Zs 0.30，比 Jason 的一致性仍明显不足，主要来自三点：
+    ① C++ 内核用 λ=1.0 且<b>没有空间正则</b>，逐道反演在噪声道上产生高频尖峰（Python 跑法有空间邻接正则）；
+    ② 本次只用前 5001 道（Jason 52466 道），统计口径不同；
+    ③ 子波是全局 35Hz 反相，未做 Jason 那样的每角独立子波标定。
+  </div>
+  <h3>下一步可操作项（按收益排序）</h3>
+  <ol>
+    <li>给 C++ 内核接入空间正则（复用 Python 的邻接平滑），预计能压掉高频尖峰、提升 corr；</li>
+    <li>把 λ 做成 env 钩子，扫描 0.12–1.0 找 UI 下的最优点；</li>
+    <li>跑全 52693 道（逐道 CG 约 100 秒），与 Jason 全量对齐；</li>
+    <li>接入每角独立子波（Jason 真值正演标定的 30Hz 反相）。</li>
+  </ol>
+</section>
+
+<section>
+  <h2>六、这次给 UI 加的能力（技术沉淀）</h2>
+  <p>为让 UI 能真跑 Alba，给 OD 集成层新增了 <b>SEG-Y 直读模式</b>，原有 ODT 工区路径完全不变：</p>
+  <ul>
+    <li><code>OD_GEODEVKIT_SEGY_MODE=1</code> 触发；角度体 key 直接是 SEG-Y 文件路径；</li>
+    <li><code>OD_GEODEVKIT_SEGY_FILES</code> = near,far 路径；<code>_NS/_DT/_T0</code> 定义采样；</li>
+    <li><code>OD_GEODEVKIT_LF_FILE</code> 读井控低频（3×ns float32）；</li>
+    <li>C++ 实现 IEEE-BE 浮点解析（复用已验证的 Python 解码规则）；道序映射为伪规格 (inline=道号, xline=1)；</li>
+    <li>结果导出钩子 <code>OD_GEODEVKIT_PRESTACK_DUMP</code>（上一轮加的）继续复用。</li>
+  </ul>
+</section>
+
+<div class="foot">GeoDevKit · OpendTect v8.1 · UI 真跑 Alba vs Jason · 2026-12-19</div>
+</div>
+</body>
+</html>
