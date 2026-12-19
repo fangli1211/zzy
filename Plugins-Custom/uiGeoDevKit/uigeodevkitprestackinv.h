@@ -100,6 +100,12 @@ private:
     QLineEdit*          horizonFileFld_ = nullptr;
     QPushButton*        horizonBrowseBtn_ = nullptr;
     QDoubleSpinBox*     horizonAlphaFld_ = nullptr;
+    // P2 道序空间正则（α/win 做成 UI 控件，env 仍可覆盖）
+    QCheckBox*          spatialChk_ = nullptr;
+    QDoubleSpinBox*     spatialAlphaFld_ = nullptr;
+    QSpinBox*           spatialWinFld_ = nullptr;
+    // P4-A 扰动钳制上限（ln 域），env OD_GEODEVKIT_PRESTACK_MAXDEV 可覆盖
+    QDoubleSpinBox*     maxdevFld_ = nullptr;
 
     // right panel
     QComboBox*          figCombo_ = nullptr;

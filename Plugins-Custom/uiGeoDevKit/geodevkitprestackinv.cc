@@ -20,6 +20,7 @@
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <QFile>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QStringList>
 
@@ -138,6 +139,34 @@ static bool readLFFile( const QString& path, int ns,
     lp.assign(ns,0.f); ls.assign(ns,0.f); lr.assign(ns,0.f);
     const float* p = reinterpret_cast<const float*>(all.constData());
     for ( int k=0; k<ns; k++ ) { lp[k]=p[k]; ls[k]=p[ns+k]; lr[k]=p[2*ns+k]; }
+    return true;
+}
+
+//---- 空间变化低频文件（逐道 3×ns）---------------------------------------
+// 布局 [ntr][3][ns]：第 t 道 offset = (t*3+p)*ns。文件大小 >= ntr*3*ns*4。
+// 用于井控 IDW 低频（P0 实测 Zp corr +0.01），由 OD_GEODEVKIT_LF_FILE 指定，
+// 按文件大小自动区分恒定(3×ns)与逐道(ntr×3×ns)两种格式，兼容旧 alba_lf.bin。
+static bool readSpatialLFFile( const QString& path, int ntr, int ns,
+                        std::vector<float>& lnp, std::vector<float>& lns,
+                        std::vector<float>& lnr, QString& err )
+{
+    QFile f( path );
+    if ( !f.open(QIODevice::ReadOnly) )
+    { err = QStringLiteral("无法打开空间低频文件: %1").arg(path); return false; }
+    const QByteArray all = f.readAll();
+    const qint64 need = (qint64)ntr*3*ns*4;
+    if ( all.size() < need )
+    { err = QStringLiteral("空间低频文件大小不足: %1 (需 %2 B)").arg(path).arg(need); return false; }
+    const float* p = reinterpret_cast<const float*>(all.constData());
+    const size_t total = (size_t)ntr*ns;
+    lnp.assign(total,0.f); lns.assign(total,0.f); lnr.assign(total,0.f);
+    for ( int t=0; t<ntr; t++ )
+    {
+        const size_t base=(size_t)t*ns;
+        const float* tp = p + (size_t)t*3*ns;
+        for ( int k=0; k<ns; k++ )
+        { lnp[base+k]=tp[k]; lns[base+k]=tp[ns+k]; lnr[base+k]=tp[2*ns+k]; }
+    }
     return true;
 }
 
@@ -304,8 +333,14 @@ static bool buildLF( const PrestackParams& prm, const Grid3D& grid,
         const QByteArray lf = qgetenv("OD_GEODEVKIT_LF_FILE");
         if ( !lf.isEmpty() )
         {
+            const QString lfpath = QString::fromLocal8Bit(lf.constData());
+            // 按文件大小自动区分：>= ntr*3*nz*4 为逐道空间低频；否则视为恒定 3×nz。
+            QFileInfo lfi( lfpath );
+            const bool spatial = lfi.size() >= (qint64)grid.ntr()*3*grid.nz*4;
+            if ( spatial )
+                return readSpatialLFFile( lfpath, (int)grid.ntr(), grid.nz, lnp,lns,lnr, err );
             std::vector<float> lp,ls,lr;
-            if ( !readLFFile(QString::fromLocal8Bit(lf.constData()), grid.nz, lp,ls,lr, err) )
+            if ( !readLFFile(lfpath, grid.nz, lp,ls,lr, err) )
                 return false;
             if ( (int)lp.size()!=grid.nz )
             { err = QStringLiteral("低频文件样点数与网格不符"); return false; }
@@ -601,8 +636,21 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     apar.use_const_gamma = true;
     apar.lambda_rho_factor = prm.lambda_rho_factor;
     apar.rho_lp_hz = prm.rho_lp_hz;
-    apar.rho_min = prm.rho_min;
+     apar.rho_min = prm.rho_min;
     apar.rho_max = prm.rho_max;
+
+    // P4-A：扰动钳制上限可配置。默认 prm.maxdev=ln0.4（Alba 全量实测 std 36x->8.4x，
+    // corr_hp 几乎无损），env OD_GEODEVKIT_PRESTACK_MAXDEV 覆盖（兼容无人值守扫描）。
+    double maxdev = prm.maxdev;
+    if ( maxdev<=0.0 ) maxdev = std::log( 6.0 );   // 兼容未设字段的旧调用方
+    {
+	const QByteArray md = qgetenv("OD_GEODEVKIT_PRESTACK_MAXDEV");
+	if ( !md.isEmpty() )
+	{
+	    bool ok=false; const double v=md.toDouble(&ok);
+	    if ( ok && v>0.0 && v<6.0 ) maxdev=v;
+	}
+    }
 
     // P1：层位对齐需要保留 ln 域扰动矩阵 [nparams][ntr*nz]。
     // 仅在开启层位对齐时分配，避免常规运行额外内存开销。
@@ -650,10 +698,10 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	GeoDevAVO::AVOResult ar;
 	if ( !GeoDevAVO::invert( angles, lp, ls, lr, apar, ar ) )
 	    continue;
-	// 相对低频模型的扰动上限（±ln(6)，即 Zp/Zs 在低频 1/6–6 倍内）。
+	// 相对低频模型的扰动上限（默认 ±ln6，即 Zp/Zs 在低频 1/6–6 倍内；
+	// P4-A 可由 OD_GEODEVKIT_PRESTACK_MAXDEV 收紧）。
 	// 病态输入（角道过于相似/低频异常）会令 CG 解发散，指数后溢出；
 	// 这是反演标准做法，保证任意输入下输出量级物理合理。
-	const double maxdev = std::log( 6.0 );
 	for ( int k=0; k<nz; k++ )
 	{
 	const double dp = clampD( (double)ar.lnp[k]-(double)lp[k], -maxdev, maxdev );

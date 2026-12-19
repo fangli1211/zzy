@@ -217,6 +217,31 @@ void uiGeoDevKitPrestackDlg::buildUI()
     l5->addRow( QStringLiteral(""), hint );
     left->addWidget( g5 );
 
+    // ⑥ P2 道序空间正则（默认开启，Alba 实测 corr_hp +0.11）
+    QGroupBox* g6 = new QGroupBox( QStringLiteral("⑥ 空间正则（P2 · 默认开启，压高频尖峰）") );
+    QFormLayout* l6 = new QFormLayout( g6 );
+    spatialChk_ = new QCheckBox( QStringLiteral("启用道序空间正则（邻接平滑扰动）") );
+    spatialChk_->setChecked( true );
+    l6->addRow( QStringLiteral(""), spatialChk_ );
+    spatialAlphaFld_ = new QDoubleSpinBox;
+    spatialAlphaFld_->setRange( 0.0, 1.0 ); spatialAlphaFld_->setSingleStep( 0.1 );
+    spatialAlphaFld_->setDecimals( 2 ); spatialAlphaFld_->setValue( 0.5 );
+    l6->addRow( QStringLiteral("混合 α"), spatialAlphaFld_ );
+    spatialWinFld_ = new QSpinBox;
+    spatialWinFld_->setRange( 1, 51 ); spatialWinFld_->setSingleStep( 2 );
+    spatialWinFld_->setValue( 5 );
+    l6->addRow( QStringLiteral("道序窗口"), spatialWinFld_ );
+    maxdevFld_ = new QDoubleSpinBox;
+    maxdevFld_->setRange( 0.1, 6.0 ); maxdevFld_->setSingleStep( 0.1 );
+    maxdevFld_->setDecimals( 2 ); maxdevFld_->setValue( 0.4 );
+    l6->addRow( QStringLiteral("扰动上限 ln"), maxdevFld_ );
+    QLabel* hint6 = new QLabel( QStringLiteral(
+        "提示：P4-A 扰动上限 ln0.4 最优（Alba 全量 std 36x->8.4x，形态相关基本无损）；过大发散、过小压细节。 env OD_GEODEVKIT_SPATIAL_ALPHA/_WIN、OD_GEODEVKIT_PRESTACK_MAXDEV 可覆盖。") );
+    hint6->setWordWrap( true );
+    hint6->setStyleSheet( QStringLiteral("color:#6b7c8f;font-size:11px;") );
+    l6->addRow( QStringLiteral(""), hint6 );
+    left->addWidget( g6 );
+
     left->addStretch( 1 );
 
     body->addWidget( scroll, 3 );
@@ -588,8 +613,8 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
     }
     else prm.horizon_alpha = horizonAlphaFld_->value();
 
-    // P2 道序空间正则：环境变量覆盖（无人值守扫描）。
-    // OD_GEODEVKIT_SPATIAL_ALPHA>0 即启用；_WIN 控制道序窗口半宽。
+    // P2 道序空间正则：优先级 env > UI 控件 > 结构体默认。
+    // env（无人值守扫描）非空时覆盖；否则用界面复选框/输入控件。
     const QByteArray senv = qgetenv("OD_GEODEVKIT_SPATIAL_ALPHA");
     const QByteArray swenv = qgetenv("OD_GEODEVKIT_SPATIAL_WIN");
     if ( !senv.isEmpty() )
@@ -597,11 +622,26 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
         bool ok=false; const double sv=senv.toDouble(&ok);
         if ( ok && sv>=0.0 ) { prm.spatial_alpha=sv; prm.spatial_align=(sv>0.0); }
     }
+    else
+    {
+        prm.spatial_align = spatialChk_->isChecked();
+        prm.spatial_alpha = spatialAlphaFld_->value();
+    }
     if ( !swenv.isEmpty() )
     {
         bool ok=false; const int wv=swenv.toInt(&ok);
         if ( ok && wv>0 ) prm.spatial_win=wv;
     }
+    else prm.spatial_win = spatialWinFld_->value();
+
+    // P4-A 扰动钳制上限：env > UI 控件 > 结构体默认(ln0.4)
+    const QByteArray mdenv = qgetenv("OD_GEODEVKIT_PRESTACK_MAXDEV");
+    if ( !mdenv.isEmpty() )
+    {
+        bool ok=false; const double mv=mdenv.toDouble(&ok);
+        if ( ok && mv>0.0 ) prm.maxdev=mv;
+    }
+    else if ( maxdevFld_ ) prm.maxdev = maxdevFld_->value();
 
     // P2' 目标函数内耦合（块 Jacobi）：env 覆盖，优先于事后平滑。
     const QByteArray cenv = qgetenv("OD_GEODEVKIT_SPATIAL_COUPLED");

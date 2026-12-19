@@ -91,6 +91,11 @@ struct PrestackParams
     double		spatial_alpha = 0.5;
     int			spatial_win = 5;
 
+    // P4-A 扰动钳制上限（ln 域，相对低频模型）。默认 ln0.4：Alba 全量真跑
+    // Zp std 比 36.1x->8.4x、Zs 14.0x->3.3x，corr_hp 几乎无损。
+    // env: OD_GEODEVKIT_PRESTACK_MAXDEV 覆盖。
+    double		maxdev = 0.4;
+
     // P2' 目标函数内耦合的块 Jacobi（vs 上面的事后平滑）。
     // 开启时走 invertCoupled 多道联合求解，与 spatial_align 事后平滑互斥。
     // env: OD_GEODEVKIT_SPATIAL_COUPLED / _MU / _ITER / _WIN 覆盖。
