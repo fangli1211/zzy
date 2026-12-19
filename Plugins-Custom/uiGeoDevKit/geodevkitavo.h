@@ -114,6 +114,27 @@ int	alignToHorizon( std::vector<std::vector<float> >& pert,
 			const std::vector<double>& bot,
 			const HorizonAlignParams& prm );
 
+//---- 道序空间正则后处理（对标 Python full3d_spatial_inv 的邻接平滑）------
+// 来源：Alba 全 3D 实测——空间邻接平滑把 Zp 去低频相关 0.487→0.623；
+// μ 扫描 corr_hp 随邻接强度单调 0.487→0.580。C++ 内核原逐道 CG 无跨道耦合，
+// 噪声道产生高频尖峰；本函数复用 P1 已建立的 ln 域扰动矩阵，做道序邻接
+// 加权平均后按 alpha 混合，压掉尖峰而不动低频背景。
+struct SpatialSmoothParams
+{
+    double	alpha = 0.3;	// 混合权重（0=恒等，1=完全邻接平均）
+    int		win = 9;		// 道序窗口半宽（奇数，实际取 ±win/2 道）
+    int		ntr = 0;		// 道数
+    int		nz = 0;		// 每道样点数
+    int		nparams = 3;	// 扰动参数个数
+};
+
+/*! 道序空间正则后处理，原地修改 pert[p][t*nz+k]（ln 域扰动）。
+    valid[t]!=0 的道参与邻接平均；无效道跳过并在窗口内断开（不跨间隙平均）。
+    返回实际参与平滑的道数。alpha<=0 或 win<1 时为恒等。纯 STL，可独立 selftest。 */
+int	spatialSmoothPert( std::vector<std::vector<float> >& pert,
+			   const std::vector<unsigned char>& valid,
+			   const SpatialSmoothParams& prm );
+
 } // namespace GeoDevAVO
 
 #endif

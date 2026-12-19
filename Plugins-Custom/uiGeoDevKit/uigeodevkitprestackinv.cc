@@ -476,6 +476,19 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
             if ( ok ) prm.angles[i].angle_deg = v;
         }
     }
+    // P2：每角独立内置子波频率（无人值守扫描），first angle=near, second=far。
+    const QByteArray wfenv = qgetenv("OD_GEODEVKIT_WAVELET_FREQ_NEAR");
+    const QByteArray wfenv2 = qgetenv("OD_GEODEVKIT_WAVELET_FREQ_FAR");
+    if ( !wfenv.isEmpty() && prm.angles.size()>=1 )
+    {
+        bool ok=false; const double v=wfenv.toDouble(&ok);
+        if ( ok && v>0.0 ) prm.angles[0].wavelet_freq_hz=v;
+    }
+    if ( !wfenv2.isEmpty() && prm.angles.size()>=2 )
+    {
+        bool ok=false; const double v=wfenv2.toDouble(&ok);
+        if ( ok && v>0.0 ) prm.angles[1].wavelet_freq_hz=v;
+    }
     if ( waveModeCombo_->currentIndex()==0 )
     {
         prm.wavelet_file.clear();
@@ -511,6 +524,13 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
     prm.lf_smooth_ms = (float)smoothFld_->value();
     prm.idw_power = idwFld_->value();
     prm.lambda = lambdaFld_->value();
+    // 无人值守演示：λ 可由环境变量覆盖（扫描找最优正则强度）
+    const QByteArray lenv = qgetenv("OD_GEODEVKIT_PRESTACK_LAMBDA");
+    if ( !lenv.isEmpty() )
+    {
+        bool ok=false; const double lv=lenv.toDouble(&ok);
+        if ( ok && lv>0.0 ) prm.lambda=lv;
+    }
     prm.cg_iters = iterFld_->value();
     // 无人值守演示：环境变量覆盖迭代数，小网格下秒级出结果
     const QByteArray itenv = qgetenv("OD_GEODEVKIT_PRESTACK_ITERS");
@@ -565,6 +585,21 @@ void uiGeoDevKitPrestackDlg::collectParams( GeoDevPrestack::PrestackParams& prm,
         if ( ok ) prm.horizon_alpha=av;
     }
     else prm.horizon_alpha = horizonAlphaFld_->value();
+
+    // P2 道序空间正则：环境变量覆盖（无人值守扫描）。
+    // OD_GEODEVKIT_SPATIAL_ALPHA>0 即启用；_WIN 控制道序窗口半宽。
+    const QByteArray senv = qgetenv("OD_GEODEVKIT_SPATIAL_ALPHA");
+    const QByteArray swenv = qgetenv("OD_GEODEVKIT_SPATIAL_WIN");
+    if ( !senv.isEmpty() )
+    {
+        bool ok=false; const double sv=senv.toDouble(&ok);
+        if ( ok && sv>=0.0 ) { prm.spatial_alpha=sv; prm.spatial_align=(sv>0.0); }
+    }
+    if ( !swenv.isEmpty() )
+    {
+        bool ok=false; const int wv=swenv.toInt(&ok);
+        if ( ok && wv>0 ) prm.spatial_win=wv;
+    }
 }
 
 
@@ -669,6 +704,9 @@ void uiGeoDevKitPrestackDlg::runInversion()
             ts << QStringLiteral("horizon_align=%1\nhorizon_alpha=%2\nhorizon_ntr=%3\n")
                   .arg(prm.horizon_align?1:0).arg(prm.horizon_alpha,0,'f',3)
                   .arg(res.horizon_ntr);
+            ts << QStringLiteral("lambda=%1\nspatial_align=%2\nspatial_alpha=%3\nspatial_win=%4\n")
+                  .arg(prm.lambda,0,'f',4).arg(prm.spatial_align?1:0)
+                  .arg(prm.spatial_alpha,0,'f',3).arg(prm.spatial_win);
             ts << QStringLiteral("ntr_done=%1\nresid_drop_pct=%2\nelapsed_s=%3\n")
                   .arg(res.ntr_done).arg(res.resid_drop_pct,0,'f',3)
                   .arg(res.elapsed_s,0,'f',3);

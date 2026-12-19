@@ -172,6 +172,8 @@ Plugins-Custom/uiGeoDevKit/build_m2_selftest.bat
 Plugins-Custom/uiGeoDevKit/p1_horizon_selftest.exe
 Plugins-Custom/uiGeoDevKit/p1_bridge.exe
 Plugins-Custom/uiGeoDevKit/build_p1_selftest.bat
+Plugins-Custom/uiGeoDevKit/p2_spatial_selftest.exe
+Plugins-Custom/uiGeoDevKit/build_p2_selftest.bat
 build_geodevkit_m2.bat
 build_m2_log*.txt
 build_m3_log*.txt

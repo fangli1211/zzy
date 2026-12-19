@@ -524,4 +524,56 @@ int alignToHorizon( std::vector<std::vector<float> >& pert,
     return nvalid;
 }
 
+//---- 道序空间正则后处理 ------------------------------------------------
+// 算法（对标 Python full3d_spatial_inv.py 的 neighbor_avg + alpha 混合）：
+//   对每个参数 p、每个样点 k、每个有效道 t：
+//     avg[t,k] = 窗口 [t-h, t+h] 内有效道的 m[p][j,k] 均值（钳制边界、断开无效道）
+//     m[p][t,k] = (1-alpha)·m[p][t,k] + alpha·avg[t,k]
+// 与层位对齐的区别：这里不做 τ 重采样，直接在道序上做邻接平滑，压高频尖峰。
+// 用临时缓冲避免原地修改污染同一窗口内其他道的输入（Jacobi 而非 Gauss-Seidel）。
+int spatialSmoothPert( std::vector<std::vector<float> >& pert,
+                       const std::vector<unsigned char>& valid,
+                       const SpatialSmoothParams& prm )
+{
+    const int ntr=prm.ntr, nz=prm.nz, np=prm.nparams;
+    if ( ntr<2 || nz<1 || np<1 || prm.alpha<=0.0 ) return 0;
+    if ( (int)pert.size()<np || (int)valid.size()<ntr ) return 0;
+
+    int nvalid=0;
+    for ( int t=0; t<ntr; t++ ) if ( valid[t] ) nvalid++;
+    if ( nvalid<2 ) return 0;
+
+    int h = prm.win/2;
+    if ( h<1 ) h = 1;
+    const float a = (float)clampD( prm.alpha, 0.0, 1.0 );
+
+    for ( int p=0; p<np; p++ )
+    {
+	std::vector<float>& m = pert[p];
+	if ( (int)m.size() < ntr*nz ) continue;
+	const std::vector<float> src( m );   // Jacobi：读快照，写回 m
+	for ( int t=0; t<ntr; t++ )
+	{
+	    if ( !valid[t] ) continue;
+	    const size_t base=(size_t)t*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
+	    {
+		double s=0.0; int cnt=0;
+		const int lo=std::max(0,t-h), hi=std::min(ntr-1,t+h);
+		for ( int j=lo; j<=hi; j++ )
+		{
+		    if ( !valid[j] ) continue;   // 断开无效道间隙
+		    s += (double)src[(size_t)j*(size_t)nz+(size_t)k];
+		    cnt++;
+		}
+		if ( cnt<1 ) continue;
+		const double avg=s/(double)cnt;
+		const size_t idx=base+(size_t)k;
+		m[idx] = (float)( (1.0-(double)a)*(double)src[idx] + (double)a*avg );
+	    }
+	}
+    }
+    return nvalid;
+}
+
 } // namespace GeoDevAVO

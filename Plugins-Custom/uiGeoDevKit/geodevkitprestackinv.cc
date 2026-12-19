@@ -437,12 +437,20 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 		    .arg(prm.wavelet_polarity<0.0?QStringLiteral("反相"):QStringLiteral("正相"))
 		    .arg(wshift);
     }
-
     std::vector<std::vector<float> > wave_per_angle( nang );
     int n_wave_loaded = 0;
+    int n_wave_freq = 0;
     for ( int a=0; a<nang; a++ )
     {
 	wave_per_angle[a] = wave_global;	// 默认继承全局
+	// P2：每角内置 Ricker 独立主频（无子波文件时生效）。
+	if ( prm.wavelet_file.isEmpty() && prm.angles[a].wavelet_freq_hz>0.0 )
+	{
+	    wave_per_angle[a] = GeoDevAVO::ricker( prm.angles[a].wavelet_freq_hz, grid.dt, 61 );
+	    if ( prm.wavelet_polarity<0.0 )
+		for ( float& x : wave_per_angle[a] ) x = -x;
+	    n_wave_freq++;
+	}
 	const QString& wf = prm.angles[a].wavelet_file;
 	if ( !wf.isEmpty() )
 	{
@@ -601,7 +609,9 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     const int np = apar.nparams;
     std::vector<std::vector<float> > pert;
     const bool doHorizon = prm.horizon_align && !prm.horizon_file.isEmpty();
-    if ( doHorizon )
+    // P2：空间正则与层位对齐共用 pert 扰动矩阵，任一开启即分配
+    const bool doSpatial = prm.spatial_align && prm.spatial_alpha>0.0;
+    if ( doHorizon || doSpatial )
 	for ( int p=0; p<np; p++ ) pert.push_back( std::vector<float>(total,0.f) );
 
     double dropSum=0.0; int dropN=0;
@@ -633,7 +643,7 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	const double dp = clampD( (double)ar.lnp[k]-(double)lp[k], -maxdev, maxdev );
 	const double ds = clampD( (double)ar.lns[k]-(double)ls[k], -maxdev, maxdev );
 	const double dr = clampD( (double)ar.lnr[k]-(double)lr[k], -maxdev, maxdev );
-	if ( doHorizon )
+	if ( doHorizon || doSpatial )
 	{
 	    pert[0][base+k]=(float)dp;
 	    pert[1][base+k]=(float)ds;
@@ -659,8 +669,7 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
     }
 
     // P1：层位引导的扰动对齐后处理（默认关闭）。
-    // 用层位时间把每道扰动沿构造 τ 域对齐、道间平均、映射回，再按 alpha 混合；
-    // 完成后用 exp(lf+pert) 重建 Zp/Zs/ρ，Vp/Vs 随之更新。
+    // 用层位时间把每道扰动沿构造 τ 域对齐、道间平均、映射回，再按 alpha 混合。
     if ( doHorizon )
     {
 	QString hErr;
@@ -675,27 +684,39 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	    GeoDevAVO::HorizonAlignParams hp;
 	    hp.alpha=prm.horizon_alpha; hp.ntau=prm.horizon_ntau;
 	    hp.t0=grid.t0; hp.dt=grid.dt; hp.nz=nz; hp.ntr=(int)ntr; hp.nparams=np;
-	    const int naligned = GeoDevAVO::alignToHorizon( pert, htop, hbot, hp );
-	    res.horizon_ntr = naligned;
-	    if ( naligned>1 )
+	    res.horizon_ntr = GeoDevAVO::alignToHorizon( pert, htop, hbot, hp );
+	}
+    }
+
+    // P2：道序空间正则后处理（默认关闭）。层位对齐之后再平滑，二者可叠加。
+    // 邻接平均只作用于 ln 域扰动，不动低频背景，压掉逐道 CG 的高频尖峰。
+    int spatial_ntr = 0;
+    if ( doSpatial )
+    {
+	GeoDevAVO::SpatialSmoothParams sp;
+	sp.alpha=prm.spatial_alpha; sp.win=prm.spatial_win;
+	sp.ntr=(int)ntr; sp.nz=nz; sp.nparams=np;
+	spatial_ntr = GeoDevAVO::spatialSmoothPert( pert, have, sp );
+    }
+
+    // 统一重建：只要启用了层位对齐或空间正则，就用后处理后的 pert 重建四体。
+    if ( doHorizon || doSpatial )
+    {
+	for ( size_t t2=0; t2<ntr; t2++ )
+	{
+	    if ( !have[t2] ) continue;
+	    const size_t base2=t2*(size_t)nz;
+	    for ( int k=0; k<nz; k++ )
 	    {
-		for ( size_t t2=0; t2<ntr; t2++ )
-		{
-		    if ( !have[t2] ) continue;
-		    const size_t base2=t2*(size_t)nz;
-		    for ( int k=0; k<nz; k++ )
-		    {
-			const double zp=std::exp( (double)lnp_lf[base2+k]+(double)pert[0][base2+k] );
-			const double zs=std::exp( (double)lns_lf[base2+k]+(double)pert[1][base2+k] );
-			const double rho=np>=3
-			    ? std::exp( (double)lnr_lf[base2+k]+(double)pert[2][base2+k] )
-			    : (double)res.rho[base2+k];
-			res.zp[base2+k]=(float)zp;
-			res.zs[base2+k]=(float)zs;
-			if ( np>=3 ) res.rho[base2+k]=(float)rho;
-			res.vpvs[base2+k]=(float)( zs>0 ? zp/zs : 1.73 );
-		    }
-		}
+		const double zp=std::exp( (double)lnp_lf[base2+k]+(double)pert[0][base2+k] );
+		const double zs=std::exp( (double)lns_lf[base2+k]+(double)pert[1][base2+k] );
+		const double rho=np>=3
+		    ? std::exp( (double)lnr_lf[base2+k]+(double)pert[2][base2+k] )
+		    : (double)res.rho[base2+k];
+		res.zp[base2+k]=(float)zp;
+		res.zs[base2+k]=(float)zs;
+		if ( np>=3 ) res.rho[base2+k]=(float)rho;
+		res.vpvs[base2+k]=(float)( zs>0 ? zp/zs : 1.73 );
 	    }
 	}
     }
@@ -765,19 +786,27 @@ bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
 	? QStringLiteral("层位对齐: 启用, %1 道, α=%2").arg(res.horizon_ntr).arg(prm.horizon_alpha,0,'f',2)
 	: (doHorizon ? QStringLiteral("层位对齐: 未生效(层位无效)")
 		     : QStringLiteral("层位对齐: 关闭"));
+    const QString spatialTxt = spatial_ntr>0
+	? QStringLiteral("空间正则: 启用, %1 道, α=%2, win=%3")
+	    .arg(spatial_ntr).arg(prm.spatial_alpha,0,'f',2).arg(prm.spatial_win)
+	: QStringLiteral("空间正则: 关闭");
+    const QString waveCntTxt = QStringLiteral("文件%1/频率%2")
+	.arg(n_wave_loaded).arg(n_wave_freq);
     report = QStringLiteral( "叠前反演 OK：%1 道，%2 角，ρ%3，每角子波 %4 条，残差平均下降 %5% ，耗时 %6 s\n"
 		     "全局子波: %7\n"
 		     "量级: Zp=%8 Zs=%9 Rho=%10 Vp/Vs=%11 (Jason Alba 参照 5.25e6/2.17e6/2214/2.46)\n"
 		     "%12\n"
-		     "写回体: %13" )
+		     "%13\n"
+		     "写回体: %14" )
 		.arg(done).arg(nang)
 		.arg(prm.rho_fixed?QStringLiteral("固定"):QStringLiteral("反演"))
-		.arg(n_wave_loaded)
+		.arg(waveCntTxt)
 		.arg(res.resid_drop_pct,0,'f',1)
 		.arg(res.elapsed_s,0,'f',1)
 		.arg(waveSrc)
 		.arg(mzp,0,'e',3).arg(mzs,0,'e',3).arg(mrho,0,'f',1).arg(mvv,0,'f',3)
 		.arg(halignTxt)
+		.arg(spatialTxt)
 		.arg(written.isEmpty()?QStringLiteral("无"):written.join(QStringLiteral(", ")));
     res.report = report;
     return true;

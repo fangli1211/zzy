@@ -34,6 +34,9 @@ struct AngleVolume
     double	angle_deg = 0.0;
     double	weight = 1.0;	// 相对数据权重
     QString	wavelet_file;	// M3：该角独立子波（.wvlt），空=用全局 wavelet_file
+    // P2：该角内置 Ricker 主频（Hz），0=用全局 wavelet_freq_hz。
+    // Alba 正向标定：near/far 均 30Hz 反相最优（forward_check_fast.json）。
+    double	wavelet_freq_hz = 0.0;
 };
 
 struct PrestackParams
@@ -78,6 +81,12 @@ struct PrestackParams
     QString		horizon_file;
     double		horizon_alpha = 0.5;
     int			horizon_ntau = 80;
+
+    // P2 道序空间正则（对标 Python full3d_spatial_inv 邻接平滑，压高频尖峰）
+    // 默认关闭。env: OD_GEODEVKIT_SPATIAL_ALPHA / _WIN 覆盖。
+    bool		spatial_align = false;
+    double		spatial_alpha = 0.3;
+    int			spatial_win = 9;
 };
 
 struct PrestackResult
