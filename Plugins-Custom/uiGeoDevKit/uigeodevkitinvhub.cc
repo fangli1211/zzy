@@ -3,7 +3,7 @@ ________________________________________________________________________
 
  统一反演工作台 —— 实现
 
- 内嵌两个既有对话框作为页签页面。两个对话框的构造函数只做 buildUI
+ 内嵌三个既有对话框作为页签页面。各对话框的构造函数只做 buildUI
  和列表刷新，不弹模态框，也不启动自动流程（自动流程在各自的
  showDlg() 静态入口里，这里不调用），因此可以安全地作为子部件复用。
 ________________________________________________________________________
@@ -13,6 +13,7 @@ ________________________________________________________________________
 
 #include "uigeodevkitinv.h"
 #include "uigeodevkitfwi.h"
+#include "uigeodevkitprestackinv.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -34,7 +35,7 @@ static uiGeoDevKitInvHubDlg* thehub = nullptr;
 uiGeoDevKitInvHubDlg::uiGeoDevKitInvHubDlg( QWidget* p )
     : QDialog(p)
 {
-    setWindowTitle( QStringLiteral("统一反演工作台 · 叠后属性反演 + 全波形速度反演") );
+    setWindowTitle( QStringLiteral("统一反演工作台 · 叠后属性 + FWI 速度 + 叠前 AVO 同时反演") );
     setWindowFlags( windowFlags() | Qt::WindowMaximizeButtonHint );
     resize( 1360, 900 );
     buildUI();
@@ -59,7 +60,7 @@ void uiGeoDevKitInvHubDlg::buildUI()
     title->setStyleSheet( QStringLiteral("font-size:18px;font-weight:600;color:#1f2d3d;") );
     hdr->addWidget( brand ); hdr->addWidget( title ); hdr->addStretch( 1 );
     desc_ = new QLabel( QStringLiteral(
-	"两条反演路线，一个入口：叠后做波阻抗/砂体概率，叠前 FWI 做速度建模。" ) );
+	"三条反演路线，一个入口：叠后波阻抗/砂体概率 · FWI 速度建模 · 叠前 AVO 三参数同时反演。" ) );
     desc_->setStyleSheet( QStringLiteral("color:#5a6d84;font-size:12px;") );
     hdr->addWidget( desc_ );
     root->addLayout( hdr );
@@ -84,6 +85,13 @@ void uiGeoDevKitInvHubDlg::buildUI()
 	tabs_->addTab( fwidlg_, QStringLiteral(
 	"② 全波形反演 FWI（2D/3D 声波·弹性波）") );
 
+    //---- page 3: pre-stack AVO simultaneous inversion -------------------
+    prestackdlg_ = new uiGeoDevKitPrestackDlg( tabs_ );
+    prestackdlg_->setWindowFlags( Qt::Widget );
+    prestackdlg_->setAttribute( Qt::WA_DeleteOnClose, false );
+    tabs_->addTab( prestackdlg_, QStringLiteral(
+	"③ 叠前 AVO 同时反演（Zp/Zs/ρ · RockTrace 风格）") );
+
     root->addWidget( tabs_, 1 );
 
     QHBoxLayout* foot = new QHBoxLayout;
@@ -103,7 +111,7 @@ void uiGeoDevKitInvHubDlg::buildUI()
     if ( !tenv.isEmpty() )
     {
 	QTimer::singleShot( 400, this, [this,tenv](){
-	    const int t = std::max(0, std::min(1, tenv.toInt()));
+	    const int t = std::max(0, std::min(2, tenv.toInt()));
 	    tabs_->setCurrentIndex( t );
 	    QApplication::processEvents();
 	} );

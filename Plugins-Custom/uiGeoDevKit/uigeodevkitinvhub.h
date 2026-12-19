@@ -15,11 +15,15 @@ ________________________________________________________________________
      Python 伴随状态与 Madagascar 双后端，产出速度体写回工区。
      复用 uiGeoDevKitFWIDlg，全部功能零改动。
 
- 这样客户只需从菜单打开一个入口，即可完成「叠后属性反演」与
- 「叠前速度反演」两条技术路线，无需在多个对话框之间切换。
+   - 页签 3「叠前 AVO 同时反演」：RockTrace 风格多角联合反演，
+     Aki-Richards 三项近似 + CG，产出 Zp/Zs/ρ/VpVs 四体写回工区。
+     复用 uiGeoDevKitPrestackDlg，内置 35Hz 反相子波（Jason Alba 验证）。
 
- OD_GEODEVKIT_INVHUB=<tab> 时可指定默认页签（0=叠后, 1=FWI），便于
- 无人值守截图与演示。底层两个对话框的 *_AUTO / *_STEPS 钩子照常工作。
+ 这样客户只需从菜单打开一个入口，即可完成「叠后属性反演」「叠前速度反演」
+ 与「叠前 AVO 三参数同时反演」三条技术路线，无需在多个对话框之间切换。
+
+ OD_GEODEVKIT_INVHUB=<tab> 时可指定默认页签（0=叠后, 1=FWI, 2=叠前AVO），
+ 便于无人值守截图与演示。底层各对话框的 *_AUTO / *_STEPS 钩子照常工作。
 ________________________________________________________________________
 -*/
 
@@ -32,6 +36,7 @@ class QLabel;
 
 class uiGeoDevKitInvDlg;
 class uiGeoDevKitFWIDlg;
+class uiGeoDevKitPrestackDlg;
 
 class uiGeoDevKitInvHubDlg : public QDialog
 {
@@ -48,6 +53,7 @@ private:
     QLabel*         desc_   = nullptr;
     uiGeoDevKitInvDlg*  invdlg_ = nullptr;
     uiGeoDevKitFWIDlg*  fwidlg_ = nullptr;
+    uiGeoDevKitPrestackDlg* prestackdlg_ = nullptr;
 };
 
 #endif

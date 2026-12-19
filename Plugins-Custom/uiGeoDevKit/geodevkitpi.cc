@@ -48,6 +48,7 @@ ________________________________________________________________________
 #include "uigeodevkitlelmodel3d.h"
 #include "uigeodevkitfwi.h"
 #include "uigeodevkitinv.h"
+#include "uigeodevkitprestackinv.h"
 #include "uigeodevkitinvhub.h"
 #include "geodevkitinv.h"
 
@@ -125,6 +126,7 @@ private:
     void		showVelModel3DDlg(CallBacker*);
     void		showFWIDlg(CallBacker*);
     void		showInvDlg(CallBacker*);
+    void		showPrestackDlg(CallBacker*);
     void		showInvHubDlg(CallBacker*);
     void		showAbout(CallBacker*);
 
@@ -162,8 +164,11 @@ void uiGeoDevKitMgr::dTectMenuChanged()
 		tr("3D Velocity Model Painter..."),
 		mCB(this,uiGeoDevKitMgr,showVelModel3DDlg) ) );
     mnu->insertAction( new uiAction(
-		tr("统一反演工作台（叠后属性 + FWI 速度，一个入口）..."),
+		tr("统一反演工作台（叠后属性 + FWI + 叠前AVO，一个入口）..."),
 		mCB(this,uiGeoDevKitMgr,showInvHubDlg) ) );
+    mnu->insertAction( new uiAction(
+		tr("叠前 AVO 同时反演（Zp/Zs/ρ · RockTrace 风格）..."),
+		mCB(this,uiGeoDevKitMgr,showPrestackDlg) ) );
     mnu->insertAction( new uiAction(
 		tr("Full Waveform Inversion (FWI)..."),
 		mCB(this,uiGeoDevKitMgr,showFWIDlg) ) );
@@ -409,9 +414,17 @@ void uiGeoDevKitMgr::showVelModel3DDlg( CallBacker* )
 
 void uiGeoDevKitMgr::showInvHubDlg( CallBacker* )
 {
-    // 统一反演工作台：叠后属性反演 + 全波形速度反演，两个页签复用
-    // 既有对话框，功能零改动；一个入口覆盖两条技术路线。
+    // 统一反演工作台：叠后属性反演 + 全波形速度反演 + 叠前 AVO 同时反演，
+    // 三个页签复用既有对话框，功能零改动；一个入口覆盖三条技术路线。
     uiGeoDevKitInvHubDlg::showDlg();
+}
+
+
+void uiGeoDevKitMgr::showPrestackDlg( CallBacker* )
+{
+    // 叠前 AVO 三参数同时反演：RockTrace 风格，多角联合最小二乘，
+    // 内置 35Hz 反相子波（与 Jason Alba 独立验证对齐），写回 Zp/Zs/ρ/VpVs 四体。
+    uiGeoDevKitPrestackDlg::showDlg();
 }
 
 
@@ -503,9 +516,10 @@ mDefODInitPlugin(uiGeoDevKit)
 	QTimer::singleShot( 2700, [](){
 	    uiGeoDevKitVelModel3DDlg::showDlg(); } );
 
-    // 统一反演工作台：OD_GEODEVKIT_INVHUB=1 时启动后自动弹出。
-    // (OD_GEODEVKIT_INVHUB=<tab> 由对话框内解释为默认页签 0/1)
-    if ( qgetenv("OD_GEODEVKIT_INVHUB")=="1" )
+    // 统一反演工作台：OD_GEODEVKIT_INVHUB=<tab> 时启动后自动弹出并切到该页签。
+    // (0=叠后, 1=FWI, 2=叠前AVO；对话框内解释为默认页签)
+    const QByteArray ihenv = qgetenv("OD_GEODEVKIT_INVHUB");
+    if ( !ihenv.isEmpty() )
 	QTimer::singleShot( 2600, [](){
 	    uiGeoDevKitInvHubDlg::showDlg(); } );
 
@@ -518,6 +532,13 @@ mDefODInitPlugin(uiGeoDevKit)
     if ( qgetenv("OD_GEODEVKIT_INV")=="1" )
 	QTimer::singleShot( 2800, [](){
 	    uiGeoDevKitInvDlg::showDlg(); } );
+
+    // 叠前 AVO 同时反演向导：OD_GEODEVKIT_PRESTACK=1 自动弹出；
+    // OD_GEODEVKIT_PRESTACK_AUTO=<目录> 时对话框打开后自动跑一遍并截图。
+    if ( qgetenv("OD_GEODEVKIT_PRESTACK")=="1" ||
+	 !qgetenv("OD_GEODEVKIT_PRESTACK_AUTO").isEmpty() )
+	QTimer::singleShot( 2900, [](){
+	    uiGeoDevKitPrestackDlg::showDlg(); } );
 
     // 外部数据快速入库（验收用）：OD_GEODEVKIT_JASON_IMPORT=<dir>。
     const QByteArray jimp = qgetenv("OD_GEODEVKIT_JASON_IMPORT");

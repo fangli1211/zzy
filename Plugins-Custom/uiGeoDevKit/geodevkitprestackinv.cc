@@ -1,0 +1,504 @@
+/*+
+ GeoDevKit 叠前 AVO 同时反演 —— OD 集成层实现（M2）
+ 见 geodevkitprestackinv.h。逐道对齐多角体 -> 装配低频 -> 内核反演 -> 写体。
+-*/
+
+#include "geodevkitprestackinv.h"
+#include "geodevkitavo.h"
+
+#include "binid.h"
+#include "ioman.h"
+#include "ioobj.h"
+#include "multiid.h"
+#include "ptrman.h"
+#include "seisread.h"
+#include "seistrc.h"
+#include "seisselectionimpl.h"
+#include "trckeysampling.h"
+#include "samplingdata.h"
+
+#include <QElapsedTimer>
+#include <QByteArray>
+#include <QFile>
+#include <QTextStream>
+#include <QStringList>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <tuple>
+
+namespace GeoDevPrestack
+{
+
+using namespace GeoDevInv;
+
+static double clampD( double v, double lo, double hi )
+{ return v<lo?lo:(v>hi?hi:v); }
+
+// 无人值守性能诊断：OD_GEODEVKIT_PRESTACK_MARKDIR 指定时写阶段标记
+static void psMarkStage( const char* stage )
+{
+    const QByteArray d = qgetenv("OD_GEODEVKIT_PRESTACK_MARKDIR");
+    if ( d.isEmpty() ) return;
+    QFile f( QString::fromLocal8Bit(d.constData()) + QStringLiteral("/") +
+             QString::fromUtf8(stage) + QStringLiteral(".txt") );
+    if ( f.open(QIODevice::WriteOnly|QIODevice::Text) )
+        QTextStream(&f) << QStringLiteral("ok\n");
+}
+
+static bool midFromKey( const QString& key, MultiID& mid )
+{
+    if ( key.isEmpty() ) return false;
+    mid.fromString( key.toUtf8().constData() );
+    return !mid.isUdf();
+}
+
+static float sampleTrc( const SeisTrc& trc, double t, double st, double sdt )
+{
+    const int n = trc.size();
+    if ( n<1 || sdt<=0.0 ) return 0.f;
+    const double rel = ( t - st )/sdt;
+    const double pc = clampD( rel, 0.0, (double)(n-1) );
+    const int i0 = std::min( n-1, (int)std::floor(pc+1e-9) );
+    const int i1 = std::min( n-1, i0+1 );
+    const float f = (float)( pc-(double)i0 );
+    const float v0 = trc.get( i0, 0 );
+    const float v1 = trc.get( i1, 0 );
+    return v0 + (v1-v0)*f;
+}
+
+bool getPrestackGrid( const PrestackParams& prm, Grid3D& grid, QString& err )
+{
+    if ( prm.angles.size()<2 )
+    {
+	err = QStringLiteral("叠前反演需要至少 2 个角度体");
+	return false;
+    }
+    double z0=0, z1=0, dz=0;
+    int i0=0,i1=0,is=1,c0=0,c1=0,cs=1;
+    if ( !getSeismicInfo( prm.angles[0].key, z0,z1,dz, i0,i1,is, c0,c1,cs, err ) )
+	return false;
+    grid.inl0=i0; grid.inl1=i1; grid.inlstep=is;
+    grid.crl0=c0; grid.crl1=c1; grid.crlstep=cs;
+    grid.t0=(float)z0; grid.dt=(float)dz;
+    grid.nz = dz>0 ? (int)std::floor((z1-z0)/dz)+1 : 0;
+    if ( grid.nz<4 )
+    {
+	err = QStringLiteral("角度体 Z 样点不足");
+	return false;
+    }
+    // 可选：限制到子范围（客户演示只跑一小块，秒级出结果）
+    if ( prm.limit_grid )
+    {
+	auto clampRange = []( int a0,int a1,int as,int L0,int L1 ) {
+	    a0 = std::max(a0, L0); a1 = std::min(a1, L1);
+	    if ( a1<a0 ) { a1=a0; }
+	    // 对齐到原 step 网格
+	    a0 = L0 + ((a0-L0)/as)*as;
+	    return std::make_tuple(a0, a1, as);
+	};
+	std::tie(grid.inl0,grid.inl1,grid.inlstep) =
+	    clampRange( prm.lim_inl0, prm.lim_inl1, std::max(1,prm.lim_inlstep), i0, i1 );
+	std::tie(grid.crl0,grid.crl1,grid.crlstep) =
+	    clampRange( prm.lim_crl0, prm.lim_crl1, std::max(1,prm.lim_crlstep), c0, c1 );
+	if ( grid.ninl()<1 || grid.ncrl()<1 )
+	{
+	    err = QStringLiteral("限制网格范围与角度体不重叠");
+	    return false;
+	}
+    }
+    return true;
+}
+
+//---- 井控低频模型：三属性 IDW 插值到网格 --------------------------------
+static bool buildLF( const PrestackParams& prm, const Grid3D& grid,
+		     std::vector<float>& lnp, std::vector<float>& lns,
+		     std::vector<float>& lnr, QString& err )
+{
+    const size_t total = grid.total();
+    std::vector<double> num_zp(total,0.0), num_zs(total,0.0), num_rho(total,0.0), den(total,0.0);
+    bool any = false;
+    if ( prm.use_well_lf )
+    {
+	for ( const QString& wn : prm.wells )
+	{
+	    WellProfile prof;
+	    QString we;
+	    if ( !loadWellLogs( wn, grid, prof, we ) || !prof.ok )
+		continue;
+	    // 低频平滑每条曲线
+	    const int sm = std::max( 3, (int)( prm.lf_smooth_ms/1000.0/grid.dt ) );
+	    std::vector<float> zp( grid.nz ), zs( grid.nz ), rho( grid.nz );
+	    // ai 即 Zp；Vs 由 ratio 得到；rho 直接取
+	    for ( int k=0; k<grid.nz; k++ )
+	    {
+		zp[k] = prof.ai[k];
+		const double vp = prof.vp[k]>0 ? (double)prof.vp[k] : (double)prof.ai[k]/std::max(prof.rho[k],1.0f);
+		const double vs = prof.vs[k]>0 ? (double)prof.vs[k] : vp/std::max(prof.ratio[k],1.5f);
+		zs[k] = (float)( vs*prof.rho[k] );
+		rho[k] = prof.rho[k];
+	    }
+	    // 高斯平滑（边界钳制）
+	    auto smooth = [&]( const std::vector<float>& in ) {
+		std::vector<float> out( in );
+		const int h = sm/2;
+		for ( int k=0; k<grid.nz; k++ )
+		{
+		    const int a=std::max(0,k-h), b=std::min(grid.nz,k+h+1);
+		    double s=0; for ( int i=a; i<b; i++ ) s+=in[i];
+		    out[k]=(float)(s/(double)(b-a));
+		}
+		return out;
+	    };
+	    zp = smooth(zp); zs = smooth(zs); rho = smooth(rho);
+	    any = true;
+	    for ( int il=0; il<grid.ninl(); il++ )
+	    {
+		const int inl = grid.inl0 + il*grid.inlstep;
+		for ( int ic=0; ic<grid.ncrl(); ic++ )
+		{
+		    const int crl = grid.crl0 + ic*grid.crlstep;
+		    const double dx=(double)(inl-prof.inl), dy=(double)(crl-prof.crl);
+		    const double dist=std::sqrt(dx*dx+dy*dy);
+		    const double w = dist<1e-6 ? 1e6 : 1.0/std::pow(dist, prm.idw_power);
+		    const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)grid.nz;
+		    for ( int k=0; k<grid.nz; k++ )
+		    {
+			num_zp[base+k]+=w*zp[k];
+			num_zs[base+k]+=w*zs[k];
+			num_rho[base+k]+=w*rho[k];
+			den[base+k]+=w;
+		    }
+		}
+	    }
+	}
+    }
+    lnp.assign( total, 0.f ); lns.assign( total, 0.f ); lnr.assign( total, 0.f );
+    for ( size_t i=0; i<total; i++ )
+    {
+	double zp, zs, rho;
+	if ( any && den[i]>0.0 )
+	{
+	    zp=num_zp[i]/den[i]; zs=num_zs[i]/den[i]; rho=num_rho[i]/den[i];
+	}
+	else
+	{
+	    zp=prm.default_zp; zs=prm.default_zs; rho=prm.default_rho;
+	}
+	lnp[i]=(float)std::log( std::max(zp,1.0) );
+	lns[i]=(float)std::log( std::max(zs,1.0) );
+	lnr[i]=(float)std::log( std::max(rho,1.0) );
+    }
+    if ( !any )
+	err = QStringLiteral("无有效井低频，使用常量背景");
+    return true;
+}
+
+bool runPrestackInversion( const PrestackParams& prm, const Grid3D& grid,
+			   PrestackResult& res, QString& report,
+			   const std::function<void(int,int)>& progress )
+{
+    res = PrestackResult();
+    res.grid = grid;
+    QElapsedTimer tm; tm.start();
+    const int nang = (int)prm.angles.size();
+    const int nz = grid.nz;
+    const size_t total = grid.total();
+    if ( nang<2 || nz<4 )
+    {
+	report = QStringLiteral("叠前反演：参数无效（角度体<2 或样点<4）");
+	return false;
+    }
+
+    // 子波（M3：每角可独立子波，空则回退全局 wavelet_file，再回退内置 Ricker）
+    // 内置 Ricker 频率/极性可与 Jason Alba 独立验证结果对齐：35Hz 反相、零时移。
+    // 若从文件加载，则完全尊重文件内容（文件自带极性），不再额外翻转。
+    std::vector<float> wave_global;
+    int wshift=0;
+    QString waveSrc;
+    if ( !prm.wavelet_file.isEmpty() )
+    {
+	QString we;
+	if ( !loadWaveletFile( prm.wavelet_file, grid.dt, wave_global, wshift, we ) || wave_global.empty() )
+	{
+	    report = QStringLiteral("叠前反演：全局子波读取失败 - %1").arg(we);
+	    return false;
+	}
+	waveSrc = QStringLiteral("文件:%1(shift=%2)").arg(prm.wavelet_file).arg(wshift);
+    }
+    else
+    {
+	wave_global = GeoDevAVO::ricker( prm.wavelet_freq_hz, grid.dt, 61 );
+	if ( prm.wavelet_polarity < 0.0 )
+	    for ( float& x : wave_global ) x = -x;
+	waveSrc = QStringLiteral("内置Ricker %1Hz %2, shift=%3")
+		    .arg(prm.wavelet_freq_hz,0,'f',0)
+		    .arg(prm.wavelet_polarity<0.0?QStringLiteral("反相"):QStringLiteral("正相"))
+		    .arg(wshift);
+    }
+
+    std::vector<std::vector<float> > wave_per_angle( nang );
+    int n_wave_loaded = 0;
+    for ( int a=0; a<nang; a++ )
+    {
+	wave_per_angle[a] = wave_global;	// 默认继承全局
+	const QString& wf = prm.angles[a].wavelet_file;
+	if ( !wf.isEmpty() )
+	{
+	    QString we;
+	    std::vector<float> wa;
+	    int sh=0;
+	    if ( loadWaveletFile( wf, grid.dt, wa, sh, we ) && !wa.empty() )
+	    {
+		wave_per_angle[a] = wa;
+		n_wave_loaded++;
+	    }
+	    else
+	    {
+		report = QStringLiteral("叠前反演：角度 %1 子波读取失败(%2)，回退全局子波")
+			    .arg(a).arg(we);
+		// 不致命，回退全局
+	    }
+	}
+    }
+
+    // 低频模型
+    QString lfErr;
+    std::vector<float> lnp_lf, lns_lf, lnr_lf;
+    if ( !buildLF( prm, grid, lnp_lf, lns_lf, lnr_lf, lfErr ) )
+    {
+	report = QStringLiteral("叠前反演：低频模型失败 - %1").arg(lfErr);
+	return false;
+    }
+
+    // 打开所有角度体读取器
+    std::vector<MultiID> mids( nang );
+    std::vector<SeisTrcReader*> rdrs( nang, nullptr );
+    for ( int a=0; a<nang; a++ )
+    {
+	if ( !midFromKey( prm.angles[a].key, mids[a] ) )
+	{
+	    report = QStringLiteral("叠前反演：角度体 %1 MultiID 无效").arg(a);
+	    return false;
+	}
+	rdrs[a] = new SeisTrcReader( mids[a], Seis::Vol );
+	rdrs[a]->forceFloatData();
+	if ( prm.limit_grid )
+	{
+	    // 让读取器在底层直接跳过范围外的道（CBVS 不走全量解压），演示秒级出结果
+	    TrcKeySampling tks;
+	    tks.start_ = BinID(grid.inl0,grid.crl0);
+	    tks.stop_  = BinID(grid.inl1,grid.crl1);
+	    tks.step_  = BinID(grid.inlstep,grid.crlstep);
+	    rdrs[a]->setSelData( new Seis::RangeSelData(tks) );
+	}
+	if ( !rdrs[a]->prepareWork() )
+	{
+	    report = QStringLiteral("叠前反演：角度体 %1 无法打开").arg(a);
+	    for ( auto* r : rdrs ) delete r;
+	    return false;
+	}
+    }
+
+    psMarkStage("stage_opened");
+
+    // 预读每角全部道到按 (il,ic) 索引的缓冲（M2 简化：内存换简单）
+    const size_t ntr = grid.ntr();
+    std::vector<std::vector<float> > seis( nang );
+    for ( int a=0; a<nang; a++ ) seis[a].assign( total, 0.f );
+    std::vector<unsigned char> have( ntr, 0 );
+    for ( int a=0; a<nang; a++ )
+    {
+	if ( prm.limit_grid )
+	{
+	    // 两步读取：先读 info（SelData 在此生效，范围外道自动跳过），
+	    // 只对范围内道读 data，避免全量解压导致演示卡顿。
+	    SeisTrcInfo ti;
+	    SeisTrc trc;
+	    while ( true )
+	    {
+		const int res = rdrs[a]->get( ti );
+		if ( res==0 ) break;
+		if ( res!=1 ) continue;
+		const BinID bid = ti.binID();
+		const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
+		if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
+		const int il=di/grid.inlstep, ic=dc/grid.crlstep;
+		if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
+		trc.info() = ti;
+		if ( !rdrs[a]->getData( trc.data() ) ) continue;
+		const double st=ti.sampling_.start_, sdt=ti.sampling_.step_;
+		const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
+		for ( int k=0; k<nz; k++ )
+		    seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
+		if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
+	    }
+	}
+	else
+	{
+	    SeisTrc trc;
+	    while ( rdrs[a]->get(trc) )
+	    {
+		const BinID bid = trc.info().binID();
+		const int di = bid.inl()-grid.inl0, dc = bid.crl()-grid.crl0;
+		if ( di<0 || dc<0 || di%grid.inlstep!=0 || dc%grid.crlstep!=0 ) continue;
+		const int il=di/grid.inlstep, ic=dc/grid.crlstep;
+		if ( il>=grid.ninl() || ic>=grid.ncrl() ) continue;
+		const double st=trc.info().sampling_.start_, sdt=trc.info().sampling_.step_;
+		const size_t base=(size_t)(il*grid.ncrl()+ic)*(size_t)nz;
+		for ( int k=0; k<nz; k++ )
+		    seis[a][base+k] = sampleTrc( trc, (double)grid.t0+k*grid.dt, st, sdt );
+		if ( a==0 ) have[(size_t)il*grid.ncrl()+ic]=1;
+	    }
+	}
+    }
+    for ( auto* r : rdrs ) delete r;
+    psMarkStage("stage_read");
+
+    // 输出缓冲（M3：增加 rho 密度体）
+    res.zp.assign( total, 0.f ); res.zs.assign( total, 0.f );
+    res.rho.assign( total, 0.f );
+    res.vpvs.assign( total, 1.73f );
+    res.residual.assign( nang, std::vector<float>(total,0.f) );
+    res.synthetic.assign( nang, std::vector<float>(total,0.f) );
+
+    GeoDevAVO::AVOParams apar;
+    apar.nparams = prm.rho_fixed ? 2 : 3;
+    apar.cg_iters = prm.cg_iters;
+    apar.lambda = prm.lambda;
+    apar.dt = grid.dt;
+    apar.output_lp_hz = prm.output_lp_hz;
+    apar.use_const_gamma = true;
+    apar.lambda_rho_factor = prm.lambda_rho_factor;
+    apar.rho_lp_hz = prm.rho_lp_hz;
+    apar.rho_min = prm.rho_min;
+    apar.rho_max = prm.rho_max;
+
+    double dropSum=0.0; int dropN=0;
+    int done=0;
+    for ( size_t t=0; t<ntr; t++ )
+    {
+	const size_t base=t*(size_t)nz;
+	if ( !have[t] ) continue;
+	std::vector<GeoDevAVO::AngleTrace> angles( nang );
+	for ( int a=0; a<nang; a++ )
+	{
+	    angles[a].angle_deg = prm.angles[a].angle_deg;
+	    angles[a].weight = prm.angles[a].weight;
+	    angles[a].wavelet = wave_per_angle[a];	// M3：每角独立子波
+	    angles[a].data.assign( seis[a].begin()+base, seis[a].begin()+base+nz );
+	}
+	std::vector<float> lp( lnp_lf.begin()+base, lnp_lf.begin()+base+nz );
+	std::vector<float> ls( lns_lf.begin()+base, lns_lf.begin()+base+nz );
+	std::vector<float> lr( lnr_lf.begin()+base, lnr_lf.begin()+base+nz );
+	GeoDevAVO::AVOResult ar;
+	if ( !GeoDevAVO::invert( angles, lp, ls, lr, apar, ar ) )
+	    continue;
+	// 相对低频模型的扰动上限（±ln(6)，即 Zp/Zs 在低频 1/6–6 倍内）。
+	// 病态输入（角道过于相似/低频异常）会令 CG 解发散，指数后溢出；
+	// 这是反演标准做法，保证任意输入下输出量级物理合理。
+	const double maxdev = std::log( 6.0 );
+	for ( int k=0; k<nz; k++ )
+	{
+	    const double dp = clampD( (double)ar.lnp[k]-(double)lp[k], -maxdev, maxdev );
+	    const double ds = clampD( (double)ar.lns[k]-(double)ls[k], -maxdev, maxdev );
+	    const double dr = clampD( (double)ar.lnr[k]-(double)lr[k], -maxdev, maxdev );
+	    const double zp=std::exp( (double)lp[k]+dp );
+	    const double zs=std::exp( (double)ls[k]+ds );
+	    const double rho=std::exp( (double)lr[k]+dr );
+	    res.zp[base+k]=(float)zp;
+	    res.zs[base+k]=(float)zs;
+	    res.rho[base+k]=(float)rho;		// M3：密度体
+	    // Vp/Vs = (Zp/ρ)/(Zs/ρ) = Zp/Zs
+	    res.vpvs[base+k]=(float)( zs>0 ? zp/zs : 1.73 );
+	    for ( int a=0; a<nang; a++ )
+	    {
+		res.residual[a][base+k]=ar.residual[a][k];
+		res.synthetic[a][base+k]=ar.synthetic[a][k];
+	    }
+	}
+	if ( ar.resid_drop_pct>-100.0 ) { dropSum+=ar.resid_drop_pct; dropN++; }
+	done++;
+	if ( progress && (done%8)==0 ) progress( done, (int)ntr );
+    }
+
+    psMarkStage("stage_inverted");
+    res.ntr_done = done;
+    res.resid_drop_pct = dropN>0 ? dropSum/dropN : 0.0;
+    res.elapsed_s = (double)tm.elapsed()/1000.0;
+    if ( done<1 )
+    {
+	report = QStringLiteral("叠前反演：0 道被处理（角度体与网格不重叠）");
+	return false;
+    }
+
+    // M3：均值量级统计（仅统计有效道，供 QC 报告）
+    // 增量均值（边加边除）：避免巨大有限值累加溢出成 inf。
+    double mzp=0.0, mzs=0.0, mrho=0.0, mvv=0.0;
+    long nsum=0, nrho=0, nvv=0;
+    for ( size_t t=0; t<ntr; t++ )
+    {
+	if ( !have[t] ) continue;
+	const size_t base=t*(size_t)nz;
+	for ( int k=0; k<nz; k++ )
+	{
+	    const float zp=res.zp[base+k], zs=res.zs[base+k];
+	    const float rho=res.rho[base+k], vv=res.vpvs[base+k];
+	    // 跳过溢出/非有限值，避免单道发散污染整体量级
+	    if ( std::isfinite(zp) && zp>0.0 && std::isfinite(zs) && zs>0.0 )
+	    {
+		nsum++;
+		mzp += ( (double)zp - mzp )/(double)nsum;
+		mzs += ( (double)zs - mzs )/(double)nsum;
+	    }
+	    if ( std::isfinite(rho) && rho>0.0 )
+	    { nrho++; mrho += ( (double)rho - mrho )/(double)nrho; }
+	    if ( std::isfinite(vv) && vv>0.0 )
+	    { nvv++; mvv += ( (double)vv - mvv )/(double)nvv; }
+	}
+    }
+
+    // M3：写回四体到当前工区（可选）
+    QStringList written;
+    if ( prm.write_volumes )
+    {
+	QString we;
+	struct OutDef { const char* suffix; const char* type; std::vector<float>* data; QString* key; };
+	OutDef defs[4] = {
+	    { "Zp",   "Impedance", &res.zp,   &res.key_zp },
+	    { "Zs",   "Impedance", &res.zs,   &res.key_zs },
+	    { "Rho",  "Density",   &res.rho,  &res.key_rho },
+	    { "VpVs", "Ratio",     &res.vpvs, &res.key_vpvs }
+	};
+	for ( const OutDef& d : defs )
+	{
+	    const QString name = prm.out_prefix + "_" + QString::fromUtf8(d.suffix);
+	    QString key;
+	    if ( writeVolume( name, grid, *d.data, d.type, key, we ) )
+	    {
+		*d.key = key;
+		written << name;
+	    }
+	}
+    }
+
+    res.ok = true;
+    report = QStringLiteral( "叠前反演 OK：%1 道，%2 角，ρ%3，每角子波 %4 条，残差平均下降 %5% ，耗时 %6 s\n"
+		     "全局子波: %7\n"
+		     "量级: Zp=%8 Zs=%9 Rho=%10 Vp/Vs=%11 (Jason Alba 参照 5.25e6/2.17e6/2214/2.46)\n"
+		     "写回体: %12" )
+		.arg(done).arg(nang)
+		.arg(prm.rho_fixed?QStringLiteral("固定"):QStringLiteral("反演"))
+		.arg(n_wave_loaded)
+		.arg(res.resid_drop_pct,0,'f',1)
+		.arg(res.elapsed_s,0,'f',1)
+		.arg(waveSrc)
+		.arg(mzp,0,'e',3).arg(mzs,0,'e',3).arg(mrho,0,'f',1).arg(mvv,0,'f',3)
+		.arg(written.isEmpty()?QStringLiteral("无"):written.join(QStringLiteral(", ")));
+    res.report = report;
+    return true;
+}
+
+} // namespace GeoDevPrestack

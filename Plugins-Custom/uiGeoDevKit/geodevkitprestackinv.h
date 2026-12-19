@@ -1,0 +1,102 @@
+#ifndef geodevkitprestackinv_h
+#define geodevkitprestackinv_h
+/*+
+________________________________________________________________________
+
+ GeoDevKit 叠前 AVO 同时反演 —— OD 集成层（阶段 M2）
+
+ 职责：把 OpendTect 工区中的多个“角度叠加体”（仍为 Seis::Vol）读成
+ 多角度道集，装配 Zp/Zs/ρ 低频模型与角子波，逐道调用纯 C++ 内核
+ geodevkitavo::invert，输出 Zp / Zs / VpVs 体与每角残差。
+
+ M2 范围：ρ 固定（不作未知量），只反演 Zp/Zs；单一子波可用于所有角。
+ M3 再打开 ρ 反演、每角子波、三属性低频模型。
+
+ 依赖 geodevkitinv.h 的 Grid3D / WellProfile 与 public IO API，
+ 不修改现有 geodevkitinv.cc/.h 的叠后 BLI 基线。
+________________________________________________________________________
+-*/
+
+#include "geodevkitinv.h"
+
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <vector>
+
+namespace GeoDevPrestack
+{
+
+struct AngleVolume
+{
+    QString	key;		// ODT 中角度体 MultiID
+    double	angle_deg = 0.0;
+    double	weight = 1.0;	// 相对数据权重
+    QString	wavelet_file;	// M3：该角独立子波（.wvlt），空=用全局 wavelet_file
+};
+
+struct PrestackParams
+{
+    std::vector<AngleVolume>	angles;	// >=2 个角度体
+    QString		wavelet_file;	// ODT 文本 .wvlt 子波（所有角共用，M2）
+    float		wavelet_shift = 0.f;
+    // 无子波文件时的内置 Ricker：与 Jason Alba 全 3D 独立验证结果对齐
+    // （jason_wavelet_parse.json：14 道全反相，32–37Hz，中位 35Hz，零时移）
+    double		wavelet_freq_hz = 35.0;	// 内置 Ricker 主频（Hz）
+    double		wavelet_polarity = -1.0;	// +1 正相 / -1 反相（已验证为 -1）
+    QStringList		wells;		// 用于低频模型的井
+    bool		use_well_lf = true;	// true=井控 IDW 低频；false=常量背景
+    float		lf_smooth_ms = 120.f;	// 低频平滑 (ms)
+    double		idw_power = 2.0;		// IDW 幂
+    int			cg_iters = 150;
+    double		lambda = 1.0;		// 与 geodevkitavo 新系数/后向差分同步
+    double		output_lp_hz = 0.f;	// >0 输出低通（P5 思想）
+    bool		rho_fixed = true;	// M2 固定 ρ；M3=false 反演三参数
+
+    // M3：ρ 病态控制（selftest 实测噪声下 Rho 相关 0.767→0.928）
+    double		lambda_rho_factor = 3.0;	// ρ 块正则倍数
+    double		rho_lp_hz = 3.0;		// ρ 扰动强低通（Hz）
+    double		rho_min = 1800.0;		// 密度硬下限（kg/m3）
+    double		rho_max = 2900.0;		// 密度硬上限（kg/m3）
+
+    // 演示/大工区：可选网格子范围限制（inl0:inl1:step,crl0:crl1:step）
+    bool		limit_grid = false;
+    int			lim_inl0 = 0, lim_inl1 = 0, lim_inlstep = 1;
+    int			lim_crl0 = 0, lim_crl1 = 0, lim_crlstep = 1;
+
+    bool		write_volumes = false;	// true=写回四体到当前工区
+    QString		out_prefix = "GeoDevAVO";	// 输出体名前缀
+    double		default_zp = 8.0e6;	// 无井时的常量背景
+    double		default_zs = 4.5e6;
+    double		default_rho = 2300.0;
+};
+
+struct PrestackResult
+{
+    bool		ok = false;
+    GeoDevInv::Grid3D	grid;
+    std::vector<float>	zp, zs, rho, vpvs;	// [ntr*nz]，M3 增加 rho 密度体
+    std::vector<std::vector<float> > residual;	// 每角残差 [nang][ntr*nz]
+    std::vector<std::vector<float> > synthetic;	// 每角合成 [nang][ntr*nz]
+    double		resid_drop_pct = 0.0;	// 平均残差下降
+    double		elapsed_s = 0.0;
+    int			ntr_done = 0;
+    QString		report;
+    // M3：写回的四体 MultiID（未写回时为空）
+    QString		key_zp, key_zs, key_rho, key_vpvs;
+};
+
+/*! 角度体范围校验：读第一个角度体的网格范围填入 grid。 */
+bool	getPrestackGrid( const PrestackParams& prm, GeoDevInv::Grid3D& grid,
+			 QString& err );
+
+/*! 叠前两参数同时反演主入口。 */
+bool	runPrestackInversion( const PrestackParams& prm,
+			      const GeoDevInv::Grid3D& grid,
+			      PrestackResult& res, QString& report,
+			      const std::function<void(int,int)>& progress = {} );
+
+} // namespace GeoDevPrestack
+
+#endif

@@ -1,0 +1,96 @@
+#ifndef geodevkitavo_h
+#define geodevkitavo_h
+/*+
+________________________________________________________________________
+
+ GeoDevKit 叠前 AVO 同时反演内核（Aki-Richards 线性化）
+
+ 阶段 M2：固定密度 ρ，只反演 ln(Zp) / ln(Zs) 两个参数块；
+ 多角道联合最小二乘 + 高斯先验正则，共轭梯度求解。
+
+ 设计要点：
+   * 纯 STL 实现，不依赖 OpendTect / Qt，可被独立 selftest 编译运行，
+     也可被 geodevkitprestackinv 的 OD 集成层调用。
+   * 正演与算子严格对应（G 与 GT 互为转置），便于 CG 收敛。
+   * ρ 固定时仍参与 Aki-Richards 反射系数（用低频 ρ），只是不作为未知量。
+
+ 数学（标准 Aki-Richards 阻抗形式，2026-12-19 修正）：
+   R(θ) = 0.5(1+tan²θ)·ΔlnZp - 2γ²sin²θ·ΔlnZs - 0.5tan²θ·Δlnρ
+   其中 γ=Vs/Vp；实现中使用 rp=0.5·ΔlnZp 等半幅变量，
+   对应系数为 (1+tan²θ), -4γ²sin²θ, -tan²θ。
+   dθ = Wθ * R(θ)
+   未知扰动 m = [lnZp−lnZp_lf, lnZs−lnZs_lf(, lnρ−lnρ_lf)]
+   min Σθ wθ‖Gθ m − (dθ−dθ_lf)‖² + λ‖m‖²
+________________________________________________________________________
+-*/
+
+#include <string>
+#include <vector>
+
+namespace GeoDevAVO
+{
+
+struct AVOParams
+{
+    int		nparams = 2;		// 2 = Zp/Zs（ρ 固定）；3 = Zp/Zs/ρ（M3）
+    int		cg_iters = 150;		// 共轭梯度迭代数
+    double	lambda = 1.0;		// 高斯先验正则（后向差分/新系数下重标定）
+    double	dt = 0.004;		// 采样间隔（秒），用于低通窗口换算
+    double	output_lp_hz = 0.f;	// >0 时对扰动做输出低通（沿用 P5 思想）
+    bool	use_const_gamma = true;	// 系数用背景中点 γ（true）或逐样点 γ（false）
+
+    // M3：ρ 三参数病态控制。M1 已证 ρ 在噪声下相关仅 0.792，须约束。
+    double	lambda_rho_factor = 1.0;	// ρ 块正则倍数（>1 抑制 ρ 高频震荡）
+    double	rho_lp_hz = 0.f;		// >0 时对 ρ 扰动额外强低通（Hz）
+    double	rho_min = 0.0;			// 密度硬下限（kg/m3，0=不约束）
+    double	rho_max = 0.0;			// 密度硬上限（kg/m3，0=不约束）
+};
+
+struct AngleTrace
+{
+    double		angle_deg = 0.0;	// 该角道代表角度
+    std::vector<float>	data;		// 观测角叠加道（时间采样）
+    std::vector<float>	wavelet;	// 该角子波（零相位、居中、L2 归一化）
+    double		weight = 1.0;		// 相对数据权重（1/σ² 归一化后的相对值）
+};
+
+struct AVOResult
+{
+    bool		ok = false;
+    int			n = 0;			// 每道样点数
+    int			nparams = 2;
+    std::vector<float>	lnp, lns, lnr;		// 反演后 ln(Zp/Zs/ρ)
+    std::vector<float>	lnp_lf, lns_lf, lnr_lf;	// 背景低频模型
+    std::vector<std::vector<float> > synthetic;	// 每角合成道（反演后）
+    std::vector<std::vector<float> > residual;	// 每角残差 d−syn（反演后）
+    double		resid_rms_before = 0.0;	// 低频模型正演的残差 RMS
+    double		resid_rms_after = 0.0;	// 反演后残差 RMS
+    double		resid_drop_pct = 0.0;	// 残差下降百分比
+    double		elapsed_s = 0.0;
+    std::string	report;
+};
+
+/*! 零相位 Ricker 子波，居中，L2 归一化。 */
+std::vector<float> ricker( double freq_hz, double dt, int npts );
+
+/*! 边界钳制高斯平滑（样点数窗口），用于构造低频背景与可选输出低通。 */
+std::vector<float> smoothLF( const std::vector<float>& v, int win );
+
+/*! 由三条 ln 曲线与角度做 Aki-Richards 正演（逐样点 γ）。 */
+std::vector<float> forwardTrace( const std::vector<float>& lnp,
+				 const std::vector<float>& lns,
+				 const std::vector<float>& lnr,
+				 double angle_deg,
+				 const std::vector<float>& wavelet );
+
+/*! 多角同时反演主入口。angles/lnp_lf/lns_lf/lnr_lf 长度必须一致。 */
+bool	invert( const std::vector<AngleTrace>& angles,
+		const std::vector<float>& lnp_lf,
+		const std::vector<float>& lns_lf,
+		const std::vector<float>& lnr_lf,
+		const AVOParams& prm,
+		AVOResult& res );
+
+} // namespace GeoDevAVO
+
+#endif

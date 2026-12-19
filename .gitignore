@@ -164,3 +164,13 @@ x64
 .opencode/
 
 
+
+# GeoDevKit local selftest/build artifacts (generated in source dir)
+Plugins-Custom/uiGeoDevKit/*.obj
+Plugins-Custom/uiGeoDevKit/m2_avo_selftest.exe
+Plugins-Custom/uiGeoDevKit/build_m2_selftest.bat
+build_geodevkit_m2.bat
+build_m2_log*.txt
+build_m3_log*.txt
+build_uihook_log*.txt
+od_ui_demo_launch.log*
