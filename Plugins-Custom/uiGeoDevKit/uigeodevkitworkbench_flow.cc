@@ -2014,8 +2014,10 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 
     // ---- 训练（同步，逐轮回调刷新 UI；可中止）-----------------------------
     training_ = true; traincppabort_ = false;
+    setTrainBusyUI( true );
     if ( unetstatus_ )
-	unetstatus_->setText( QStringLiteral("C++ 训练中… 0/%1 轮").arg(epochs) );
+	unetstatus_->setText( trainRunningText(
+	    QStringLiteral("C++ 训练中… 0/%1 轮").arg(epochs) ) );
     logMsg( QStringLiteral("U-Net C++ 原生训练开始：%1 对，%2 轮，batch=%3，lr=%4，初始化=%5")
 	.arg(samples.size()).arg(epochs).arg(batch)
 	.arg(QString::number(lr,'g',6)).arg(initmode) );
@@ -2034,12 +2036,13 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 	const int ntraineff = samples.size() - (validation>0
 	    ? qBound(0,(int)(samples.size()*validation/100.0),(int)samples.size()-1) : 0);
 	const int stepsPerEpoch = std::max(1,(ntraineff + batch - 1)/batch);
-	GeoDevTrain::Progress prog = [this,epochs,stepsPerEpoch](const GeoDevTrain::EpochInfo& e){
+    GeoDevTrain::Progress prog = [this,epochs,stepsPerEpoch](const GeoDevTrain::EpochInfo& e){
 	    QCoreApplication::processEvents();
 	    const int iter = e.epoch_ * stepsPerEpoch;
 	    if ( unetstatus_ )
-		unetstatus_->setText( QStringLiteral("训练轮次 %1/%2 · 迭代 %3 · 损失 %4")
-		    .arg(e.epoch_).arg(epochs).arg(iter).arg(e.loss_,0,'f',5) );
+		unetstatus_->setText( trainRunningText(
+		    QStringLiteral("训练轮次 %1/%2 · 迭代 %3 · 损失 %4")
+			.arg(e.epoch_).arg(epochs).arg(iter).arg(e.loss_,0,'f',5) ) );
 	    setStatus( QStringLiteral("C++ 训练 第 %1/%2 轮，迭代 %3，loss=%4，acc=%5，val=%6")
 		.arg(e.epoch_).arg(epochs).arg(iter)
 		.arg(e.loss_,0,'f',4).arg(e.acc_,0,'f',3).arg(e.valloss_,0,'f',4) );
@@ -2050,6 +2053,7 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 	if ( ok ) ok = trainer.saveModel( QFile::encodeName(outmodel).constData() );
     }
     training_ = false;
+    setTrainBusyUI( false );
     if ( !ok )
     {
 	const QString err = QString::fromStdString( trainer.errMsg() );
@@ -2203,8 +2207,10 @@ void uiGeoDevKitWorkbenchDlg::runTrainingPython()
 	.arg(pyexe).arg(base).arg(outmodel) );
 
     training_ = true; trainabort_ = false;
+    setTrainBusyUI( true );
     if ( unetstatus_ )
-	unetstatus_->setText( QStringLiteral("Python 训练中… 0/%1 轮").arg(epochs) );
+	unetstatus_->setText( trainRunningText(
+	    QStringLiteral("Python 训练中… 0/%1 轮").arg(epochs) ) );
     setStatus( QStringLiteral("U-Net Python 训练中…") );
     QApplication::setOverrideCursor( Qt::WaitCursor );
 
@@ -2233,6 +2239,7 @@ void uiGeoDevKitWorkbenchDlg::runTrainingPython()
 
     QApplication::restoreOverrideCursor();
     training_ = false;
+    setTrainBusyUI( false );
 
     if ( !ok )
     {
@@ -2443,8 +2450,10 @@ void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 
     training_ = true;
     trainabort_ = false;
+    setTrainBusyUI( true );
     if ( unetstatus_ )
-	unetstatus_->setText( QStringLiteral("训练中… 0/%1 轮（日志中查看逐轮进度）").arg(epochs) );
+	unetstatus_->setText( trainRunningText(
+	    QStringLiteral("训练中… 0/%1 轮（日志中查看逐轮进度）").arg(epochs) ) );
     setStatus( QStringLiteral("U-Net 训练中…") );
     QApplication::setOverrideCursor( Qt::WaitCursor );
 
@@ -2472,6 +2481,7 @@ void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 
     QApplication::restoreOverrideCursor();
     training_ = false;
+    setTrainBusyUI( false );
 
     if ( !ok )
     {

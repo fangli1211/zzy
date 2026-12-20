@@ -273,7 +273,8 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 	// 执行预测 + 后验概率 + 混淆矩阵，停在 U-Net 页展示训练状态。
 	const QByteArray timg = qgetenv("OD_GEODEVKIT_TRAIN_IMG");
 	const QByteArray tlab = qgetenv("OD_GEODEVKIT_TRAIN_LAB");
-	if ( qgetenv("OD_GEODEVKIT_TRAIN_AUTO")=="1"
+	const bool setuponly = qgetenv("OD_GEODEVKIT_TRAIN_SETUP_ONLY")=="1";
+	if ( (qgetenv("OD_GEODEVKIT_TRAIN_AUTO")=="1" || setuponly)
 	     && !timg.isEmpty() && !tlab.isEmpty() )
 	{
 	    QDir idir( QString::fromLocal8Bit(timg.constData()) );
@@ -292,17 +293,26 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 		trainenginecombo_->setCurrentIndex(
 		    teng=="matlab" ? 1 : (teng=="python" ? 2 : 0) );
 	    }
-	    runTraining( true );
-	    // 可选：训练后立刻用新权重跑一遍预测+评价，验证端到端闭环。
-	    const QByteArray outchk = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
-	    if ( qgetenv("OD_GEODEVKIT_TRAIN_PREDICT")=="1"
-		 && !outchk.isEmpty() && QFileInfo(QString::fromLocal8Bit(outchk.constData())).isFile() )
-	    {
-		runUnet();
-		runPosterior();
-		runConfusion();
-	    }
 	    viewtabs_->setCurrentIndex( TabUnet );
+	    const QByteArray delayms = qgetenv("OD_GEODEVKIT_TRAIN_DELAY_MS");
+	    if ( !setuponly && !delayms.isEmpty() )
+	    {
+		// 延迟触发：窗口先显示，再启动训练，便于观察训练中的按钮/状态显示。
+		QTimer::singleShot( delayms.toInt(), this, [this](){ runTraining( true ); } );
+	    }
+	    else if ( !setuponly )
+	    {
+		runTraining( true );
+		// 可选：训练后立刻用新权重跑一遍预测+评价，验证端到端闭环。
+		const QByteArray outchk = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
+		if ( qgetenv("OD_GEODEVKIT_TRAIN_PREDICT")=="1"
+		     && !outchk.isEmpty() && QFileInfo(QString::fromLocal8Bit(outchk.constData())).isFile() )
+		{
+		    runUnet();
+		    runPosterior();
+		    runConfusion();
+		}
+	    }
 	    setStatus( QStringLiteral("U-Net 训练链路自动验收完成") );
 	}
 	// 内置预测样例自动验收：等价于依次点「项目数据 → 内置预测样例 →
@@ -1281,16 +1291,21 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildUnetPage()
     l->addLayout( engrow );
 
     QHBoxLayout* acts = new QHBoxLayout;
-    QPushButton* train = new QPushButton( QStringLiteral("开始训练") );
-    QPushButton* stop = new QPushButton( QStringLiteral("停止训练") );
-    QPushButton* pred = new QPushButton( QStringLiteral("执行预测") );
-    QPushButton* look = new QPushButton( QStringLiteral("查看预测结果") );
-    QPushButton* evalp = new QPushButton( QStringLiteral("评价当前预测") );
-    QPushButton* save = new QPushButton( QStringLiteral("保存模型") );
-    QPushButton* imp = new QPushButton( QStringLiteral("导入模型") );
-    acts->addWidget( train ); acts->addWidget( stop ); acts->addWidget( pred );
-    acts->addWidget( look ); acts->addWidget( evalp );
-    acts->addWidget( save ); acts->addWidget( imp );
+    unettrainbtn_ = new QPushButton( QStringLiteral("开始训练") );
+    unetstopbtn_ = new QPushButton( QStringLiteral("停止训练") );
+    unetpredbtn_ = new QPushButton( QStringLiteral("执行预测") );
+    unetlookbtn_ = new QPushButton( QStringLiteral("查看预测结果") );
+    unetevalpbtn_ = new QPushButton( QStringLiteral("评价当前预测") );
+    unetsavebtn_ = new QPushButton( QStringLiteral("保存模型") );
+    unetimpbtn_ = new QPushButton( QStringLiteral("导入模型") );
+    // 开始训练是主按钮（蓝色），与参考软件一致；停止训练初始不可用。
+    unettrainbtn_->setStyleSheet( QStringLiteral(
+	"background:#5b7fc7;color:white;border-color:#5b7fc7;" ) );
+    unetstopbtn_->setEnabled( false );
+    acts->addWidget( unettrainbtn_ ); acts->addWidget( unetstopbtn_ );
+    acts->addWidget( unetpredbtn_ );
+    acts->addWidget( unetlookbtn_ ); acts->addWidget( unetevalpbtn_ );
+    acts->addWidget( unetsavebtn_ ); acts->addWidget( unetimpbtn_ );
     l->addLayout( acts );
 
     // 训练完成统计卡（对齐原软件 training-stats）：训练样本 / 验证样本 /
@@ -1319,22 +1334,22 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildUnetPage()
     statcard( QStringLiteral("验证损失"), trainvallossval_ );
     l->addLayout( tstats );
 
-    QObject::connect( train, &QPushButton::clicked, this, [this](){
+    QObject::connect( unettrainbtn_, &QPushButton::clicked, this, [this](){
 	runTraining( true ); } );
-    QObject::connect( stop, &QPushButton::clicked, this, [this](){
+    QObject::connect( unetstopbtn_, &QPushButton::clicked, this, [this](){
 	runTraining( false ); } );
-    QObject::connect( pred, &QPushButton::clicked, this, [this](){ runUnet(); } );
-    QObject::connect( look, &QPushButton::clicked, this, [this](){
+    QObject::connect( unetpredbtn_, &QPushButton::clicked, this, [this](){ runUnet(); } );
+    QObject::connect( unetlookbtn_, &QPushButton::clicked, this, [this](){
 	viewPrediction(); } );
-    QObject::connect( evalp, &QPushButton::clicked, this, [this](){
+    QObject::connect( unetevalpbtn_, &QPushButton::clicked, this, [this](){
 	for ( int i=0; i<nodes_.size(); i++ )
 	    if ( nodes_[i].type==QStringLiteral("posterior")
 	      || nodes_[i].type==QStringLiteral("confusion") )
 		nodes_[i].params.insert( QStringLiteral("source"),
 					 QStringLiteral("U-Net 模型") );
 	refreshFlowList(); viewEvaluation(); } );
-    QObject::connect( save, &QPushButton::clicked, this, [this](){ saveModel(); } );
-    QObject::connect( imp, &QPushButton::clicked, this, [this](){
+    QObject::connect( unetsavebtn_, &QPushButton::clicked, this, [this](){ saveModel(); } );
+    QObject::connect( unetimpbtn_, &QPushButton::clicked, this, [this](){
 	importUnetModel(); } );
 
     unetstatus_ = new QLabel( QStringLiteral("就绪：选择数据后可执行预测；训练需要配套 PNG 样本与标签。") );
@@ -4060,4 +4075,54 @@ void uiGeoDevKitWorkbenchDlg::logMsg( const QString& msg )
 void uiGeoDevKitWorkbenchDlg::setStatus( const QString& msg )
 {
     if ( statuslbl_ ) statuslbl_->setText( msg );
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::trainRunningText( const QString& detail ) const
+{
+    // 参考软件训练中状态行：绿色「运行中」+ 引擎名 + 可选进度细节。
+    const int eng = trainenginecombo_ ? trainenginecombo_->currentIndex() : 0;
+    const QString engine = eng==0 ? QStringLiteral("启动 C++ 原生引擎")
+			 : eng==1 ? QStringLiteral("启动 MATLAB")
+				  : QStringLiteral("启动 Python 引擎");
+    QString s = QStringLiteral(
+	"<span style=\"color:#1a9c5b;font-weight:600;\">运行中</span>"
+	"　<span style=\"color:#33445c;\">%1</span>" ).arg( engine );
+    if ( !detail.isEmpty() )
+	s += QStringLiteral( "　<span style=\"color:#64748b;\">%1</span>" ).arg( detail );
+    return s;
+}
+
+
+void uiGeoDevKitWorkbenchDlg::setTrainBusyUI( bool busy )
+{
+    // 顶部工具栏主按钮：训练中显示「正在计算...」并禁用（对齐参考软件）。
+    if ( runbtn_ )
+    {
+	runbtn_->setEnabled( !busy );
+	if ( busy )
+	{
+	    runbtn_->setText( QStringLiteral("正在计算...") );
+	    runbtn_->setStyleSheet( QStringLiteral(
+		"background:#9aa9bd;color:white;border-color:#9aa9bd;" ) );
+	}
+	else
+	{
+	    runbtn_->setText( QStringLiteral("运行完整流程") );
+	    runbtn_->setStyleSheet( QStringLiteral(
+		"background:#2f62bb;color:white;border-color:#2f62bb;" ) );
+	}
+    }
+
+    // 按钮行：开始训练禁用、停止训练可用、其余禁用。
+    if ( unettrainbtn_ ) unettrainbtn_->setEnabled( !busy );
+    if ( unetstopbtn_ )  unetstopbtn_->setEnabled( busy );
+    if ( unetpredbtn_ )  unetpredbtn_->setEnabled( !busy );
+    if ( unetlookbtn_ )  unetlookbtn_->setEnabled( !busy );
+    if ( unetevalpbtn_ ) unetevalpbtn_->setEnabled( !busy );
+    if ( unetsavebtn_ )  unetsavebtn_->setEnabled( !busy );
+    if ( unetimpbtn_ )   unetimpbtn_->setEnabled( !busy );
+
+    if ( busy && unetstatus_ )
+	unetstatus_->setText( trainRunningText( QString() ) );
 }

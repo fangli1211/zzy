@@ -241,6 +241,10 @@ private:
     void		showEnvironment();
     void		logMsg( const QString& msg );
     void		setStatus( const QString& msg );
+    // 训练进行中的按钮状态与状态行（对齐参考软件：顶部「正在计算...」，
+    // 按钮行禁用开始训练/启用停止训练，状态行绿色「运行中 启动 <引擎>」）
+    void		setTrainBusyUI( bool busy );
+    QString		trainRunningText( const QString& detail ) const;
 
     //---- state -----------------------------------------------------------
     QTabBar*		modtab_		= nullptr;
@@ -368,6 +372,14 @@ private:
     QPushButton*	inspdelete_	= nullptr;   // 参数面板顶部「删除此模块」
     QPushButton*	inspundo_	= nullptr;   // 参数面板顶部「撤销编辑」
     QLabel*		unetstatus_	= nullptr;   // U-Net 训练与预测页状态
+    // U-Net 训练页按钮（保存指针，按训练状态切换可用性）
+    QPushButton*	unettrainbtn_	= nullptr;
+    QPushButton*	unetstopbtn_	= nullptr;
+    QPushButton*	unetpredbtn_	= nullptr;
+    QPushButton*	unetlookbtn_	= nullptr;
+    QPushButton*	unetevalpbtn_	= nullptr;
+    QPushButton*	unetsavebtn_	= nullptr;
+    QPushButton*	unetimpbtn_	= nullptr;
     QLabel*		unetpairinfo_	= nullptr;
     QLabel*		unetdatainfo_	= nullptr;
     QLabel*		unetlabelinfo_	= nullptr;
