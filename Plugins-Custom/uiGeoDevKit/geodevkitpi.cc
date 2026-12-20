@@ -54,6 +54,7 @@ ________________________________________________________________________
 
 #include "callback.h"
 #include "commondefs.h"
+#include "typeset.h"
 #include "odplugin.h"
 #include "ptrman.h"
 #include "uimenu.h"
@@ -146,8 +147,26 @@ uiGeoDevKitMgr::uiGeoDevKitMgr()
 
 void uiGeoDevKitMgr::dTectMenuChanged()
 {
+    // 该回调在软件启动、菜单重建、每次切换工区(surveyChanged)时都会触发。
+    // 必须先查重并复用已存在的子菜单，否则每切一次工区就多挂一个同名菜单
+    // （症状：实用工具下出现 2/3/… 个"地质解释定制工具包"）。
+    // 写法对齐 ODT 官方 uiTut 插件的 dTectMenuChanged()。
+    if ( !ODMainWin() )
+	return;
+
     // 后续 P1/P2/P3 的向导动作统一加进这个子菜单，避免污染主菜单。
-    uiMenu* mnu = new uiMenu( tr("Geological Interpretation Toolkit") );
+    uiMenu* utilmnu = appl().menuMgr().utilMnu();
+    const uiAction* toolkitact = utilmnu->findAction(
+				    tr("Geological Interpretation Toolkit") );
+    uiMenu* mnu = toolkitact ?
+		  cCast( uiAction*, toolkitact )->getMenu() : nullptr;
+    if ( mnu )
+    {
+	TypeSet<int> oldids = mnu->ids();   // 拷贝一份，避免 remove 过程中引用失效
+	mnu->removeActions( oldids );	    // 复用：清空旧的 action 再重建
+    }
+    else
+	mnu = new uiMenu( &appl(), tr("Geological Interpretation Toolkit") );
     mnu->insertAction( new uiAction(
 		tr("Seismic Interpretation Workbench..."),
 		mCB(this,uiGeoDevKitMgr,showWorkbenchDlg) ) );
@@ -216,24 +235,45 @@ void uiGeoDevKitMgr::dTectMenuChanged()
 		tr("About This Toolkit..."),
 		mCB(this,uiGeoDevKitMgr,showAbout) ) );
 
-    // addMenu 会把 uiMenu 的所有权交给 utilMnu()
-    appl().menuMgr().utilMnu()->addMenu( mnu );
+    // 只有新建的子菜单才需要 addMenu（所有权交给 utilMnu）；
+    // 复用已存在的菜单时不再 add，避免重复挂载。
+    if ( !toolkitact )
+	utilmnu->addMenu( mnu );
 
     // P3 占位：Analysis -> Machine Learning。
     // fillAnalMenu() 会 clear() 该菜单，但 dTectMnuChanged 在 fillAnalMenu
     // 之后 trigger，因此这里挂的子菜单不会被冲掉（uiodmenumgr.cc:1933-1938）。
-    uiMenu* mlmnu = new uiMenu( tr("Machine Learning") );
+    uiMenu* analmnu = appl().menuMgr().analMnu();
+    const uiAction* mlact = analmnu->findAction( tr("Machine Learning") );
+    uiMenu* mlmnu = mlact ? cCast( uiAction*, mlact )->getMenu() : nullptr;
+    if ( mlmnu )
+    {
+	TypeSet<int> mlids = mlmnu->ids();
+	mlmnu->removeActions( mlids );
+    }
+    else
+	mlmnu = new uiMenu( &appl(), tr("Machine Learning") );
     mlmnu->insertAction( new uiAction(
 		tr("Machine Learning Control Center (UI Shell)..."),
 		mCB(this,uiGeoDevKitMgr,showMLDlg) ) );
-    appl().menuMgr().analMnu()->addMenu( mlmnu );
+    if ( !mlact )
+	analmnu->addMenu( mlmnu );
 
     // 主窗口内标签页视窗：挂在「Scenes / 视窗」菜单下。
     // 只做视窗本身 —— 新建真正的 3D 视窗、切换原生标签栏、切回原有平铺，
     // 不带任何工具栏 / 图片 / 底图 / 状态栏等自定义 UI。
     // fillSceneMenu() 每次先 clear() 再重建，dTectMnuChanged 在 clear
     // 之后 trigger，因此这里挂的子菜单不会被冲掉（uiodmenumgr.cc:1935-1938）。
-    uiMenu* tabmnu = new uiMenu( tr("Tabbed Views (Custom)") );
+    uiMenu* scenemnu = appl().menuMgr().sceneMnu();
+    const uiAction* tabact = scenemnu->findAction( tr("Tabbed Views (Custom)") );
+    uiMenu* tabmnu = tabact ? cCast( uiAction*, tabact )->getMenu() : nullptr;
+    if ( tabmnu )
+    {
+	TypeSet<int> tabids = tabmnu->ids();
+	tabmnu->removeActions( tabids );
+    }
+    else
+	tabmnu = new uiMenu( &appl(), tr("Tabbed Views (Custom)") );
     uiAction* newvact = new uiAction( tr("New Tabbed View..."),
 		mCB(this,uiGeoDevKitMgr,newTabbedView) );
     newvact->setShortcut( "Ctrl+Alt+N" );
@@ -243,7 +283,8 @@ void uiGeoDevKitMgr::dTectMenuChanged()
 		mCB(this,uiGeoDevKitMgr,showTabbedView) ) );
     tabmnu->insertAction( new uiAction( tr("Tile Views (Classic)"),
 		mCB(this,uiGeoDevKitMgr,tileClassicViews) ) );
-    appl().menuMgr().sceneMnu()->addMenu( tabmnu );
+    if ( !tabact )
+	scenemnu->addMenu( tabmnu );
 }
 
 
@@ -524,7 +565,7 @@ mDefODInitPlugin(uiGeoDevKit)
 	    uiGeoDevKitVelModel3DDlg::showDlg(); } );
 
     // 统一反演工作台：OD_GEODEVKIT_INVHUB=<tab> 时启动后自动弹出并切到该页签。
-    // (0=叠后, 1=FWI, 2=叠前AVO；对话框内解释为默认页签)
+    // (0=FWI, 1=叠前AVO, 2=叠后；按处理链顺序，对话框内解释为默认页签)
     const QByteArray ihenv = qgetenv("OD_GEODEVKIT_INVHUB");
     if ( !ihenv.isEmpty() )
 	QTimer::singleShot( 2600, [](){

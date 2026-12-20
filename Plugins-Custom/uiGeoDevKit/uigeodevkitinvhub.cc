@@ -35,7 +35,7 @@ static uiGeoDevKitInvHubDlg* thehub = nullptr;
 uiGeoDevKitInvHubDlg::uiGeoDevKitInvHubDlg( QWidget* p )
     : QDialog(p)
 {
-    setWindowTitle( QStringLiteral("统一反演工作台 · 叠后属性 + FWI 速度 + 叠前 AVO 同时反演") );
+    setWindowTitle( QStringLiteral("统一反演工作台 · FWI 速度 + 叠前 AVO + 叠后属性（按处理链顺序）") );
     setWindowFlags( windowFlags() | Qt::WindowMaximizeButtonHint );
     resize( 1360, 900 );
     buildUI();
@@ -60,7 +60,7 @@ void uiGeoDevKitInvHubDlg::buildUI()
     title->setStyleSheet( QStringLiteral("font-size:18px;font-weight:600;color:#1f2d3d;") );
     hdr->addWidget( brand ); hdr->addWidget( title ); hdr->addStretch( 1 );
     desc_ = new QLabel( QStringLiteral(
-	"三条反演路线，一个入口：叠后波阻抗/砂体概率 · FWI 速度建模 · 叠前 AVO 三参数同时反演。" ) );
+	"按地震处理链由上游到下游：①FWI 速度建模 → ②叠前 AVO 三参数同时反演 → ③叠后波阻抗/砂体概率。" ) );
     desc_->setStyleSheet( QStringLiteral("color:#5a6d84;font-size:12px;") );
     hdr->addWidget( desc_ );
     root->addLayout( hdr );
@@ -71,26 +71,26 @@ void uiGeoDevKitInvHubDlg::buildUI()
 	"QTabBar::tab{padding:7px 16px;font-size:13px;}"
 	"QTabBar::tab:selected{color:#1c4f9c;font-weight:600;}" ) );
 
-    //---- page 1: post-stack inversion ------------------------------------
-    invdlg_ = new uiGeoDevKitInvDlg( tabs_ );
-    invdlg_->setWindowFlags( Qt::Widget );   // embed as a plain widget
-    invdlg_->setAttribute( Qt::WA_DeleteOnClose, false );
-    tabs_->addTab( invdlg_, QStringLiteral(
-	"① 叠后地震反演（AI / VpVs / GeoStat 概率体）") );
-
-    //---- page 2: full waveform inversion ---------------------------------
+    //---- page 1: full waveform inversion (upstream: velocity model) -----
     fwidlg_ = new uiGeoDevKitFWIDlg( tabs_ );
     fwidlg_->setWindowFlags( Qt::Widget );
     fwidlg_->setAttribute( Qt::WA_DeleteOnClose, false );
-	tabs_->addTab( fwidlg_, QStringLiteral(
-	"② 全波形反演 FWI（2D/3D 声波·弹性波）") );
+    tabs_->addTab( fwidlg_, QStringLiteral(
+	"① 全波形反演 FWI（2D/3D 声波·弹性波 · 速度建模）") );
 
-    //---- page 3: pre-stack AVO simultaneous inversion -------------------
+    //---- page 2: pre-stack AVO simultaneous inversion -------------------
     prestackdlg_ = new uiGeoDevKitPrestackDlg( tabs_ );
     prestackdlg_->setWindowFlags( Qt::Widget );
     prestackdlg_->setAttribute( Qt::WA_DeleteOnClose, false );
     tabs_->addTab( prestackdlg_, QStringLiteral(
-	"③ 叠前 AVO 同时反演（Zp/Zs/ρ · RockTrace 风格）") );
+	"② 叠前 AVO 同时反演（Zp/Zs/ρ · RockTrace 风格）") );
+
+    //---- page 3: post-stack inversion (downstream: impedance/PDF) -------
+    invdlg_ = new uiGeoDevKitInvDlg( tabs_ );
+    invdlg_->setWindowFlags( Qt::Widget );   // embed as a plain widget
+    invdlg_->setAttribute( Qt::WA_DeleteOnClose, false );
+    tabs_->addTab( invdlg_, QStringLiteral(
+	"③ 叠后地震反演（AI / VpVs / GeoStat 概率体）") );
 
     root->addWidget( tabs_, 1 );
 
