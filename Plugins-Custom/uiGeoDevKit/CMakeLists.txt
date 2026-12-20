@@ -38,6 +38,7 @@ set( OD_MODULE_SOURCES
     uigeodevkitonnx.cc
     geodevkittrain.cc
     geodevkitmatlab.cc
+    geodevkitpython.cc
     geodevkitjulia.cc
     geodevkitlelmodel.cc
     uigeodevkitlelmodel.cc
@@ -83,6 +84,7 @@ set( OD_MODULE_INCFILES
     uigeodevkitonnx.h
     geodevkittrain.h
     geodevkitmatlab.h
+    geodevkitpython.h
     geodevkitjulia.h
     geodevkitlelmodel.h
     uigeodevkitlelmodel.h
@@ -218,6 +220,15 @@ install( FILES
 install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/matlab/"
          DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/matlab"
          FILES_MATCHING PATTERN "*.m" )
+
+#-----------------------------------------------------------------------
+# Python training engine. Pure NumPy + onnx plain-text helper, launched by
+# "python.exe geodevkit_train.py" through QProcess; nothing is linked at build
+# time. Installed under <software>/share/GeoDevKit/python next to the models.
+#-----------------------------------------------------------------------
+install( DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/python/"
+         DESTINATION "${OD_DATA_INSTALL_RELPATH}/GeoDevKit/python"
+         FILES_MATCHING PATTERN "*.py" )
 
 install( FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/models/sihe_unet_real.mat"

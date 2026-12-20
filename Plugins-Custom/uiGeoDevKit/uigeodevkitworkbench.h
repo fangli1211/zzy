@@ -172,6 +172,7 @@ private:
     void		runConfusion();
     void		runTraining( bool start );
     void		runTrainingCpp();
+    void		runTrainingPython();
     void		importProbability();
     void		importTruth();
     void		importAttributeImage();
@@ -217,6 +218,8 @@ private:
     QString		matlabExe() const;
     QString		matlabModel() const;
     QString		matlabScriptDir() const;
+    QString		pythonExe() const;
+    QString		pythonScriptDir() const;
     QString		backendName() const;
     void		gatherTraces( std::vector<float>& tr,int ns ) const;
     bool		runWaveletMatlab( const std::vector<float>& traces,int ns,

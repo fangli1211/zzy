@@ -12,6 +12,7 @@ ________________________________________________________________________
 #include "geodevkitmodwt.h"
 #include "geodevkitonnx.h"
 #include "geodevkitmatlab.h"
+#include "geodevkitpython.h"
 #include "geodevkittrain.h"
 
 #include "filepath.h"
@@ -42,6 +43,7 @@ ________________________________________________________________________
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
@@ -1189,6 +1191,48 @@ QString uiGeoDevKitWorkbenchDlg::matlabModel() const
 }
 
 
+QString uiGeoDevKitWorkbenchDlg::pythonExe() const
+{
+    const QByteArray env = qgetenv( "PYTHON_EXE" );
+    if ( !env.isEmpty() && QFileInfo(QString::fromLocal8Bit(env.constData())).isFile() )
+	return QString::fromLocal8Bit( env.constData() );
+    std::vector<std::string> cands;
+    GeoDevPythonBridge::candidates( cands );
+    for ( const std::string& c : cands )
+    {
+	// 优先选用带 numpy+onnx 的解释器：逐个探测脚本可 import。
+	const QString p = QString::fromLocal8Bit( c.c_str() );
+	if ( !QFileInfo(p).isFile() ) continue;
+	QProcess probe;
+	probe.setProgram( p );
+	probe.setArguments( QStringList() << QStringLiteral("-c")
+	    << QStringLiteral("import numpy,onnx") );
+	probe.setProcessChannelMode( QProcess::MergedChannels );
+	probe.setStandardInputFile( QProcess::nullDevice() );
+	probe.start();
+	if ( probe.waitForFinished(15000) && probe.exitCode()==0 )
+	    return p;
+    }
+    return QString();
+}
+
+
+QString uiGeoDevKitWorkbenchDlg::pythonScriptDir() const
+{
+    FilePath p( GetSoftwareDir(false) );
+    p.add( "share" ).add( "GeoDevKit" ).add( "python" );
+    const QString inst = QString::fromUtf8( p.fullPath().buf() );
+    if ( QFileInfo(inst + QStringLiteral("/geodevkit_train.py")).isFile() )
+	return inst;
+    // 开发机兜底：源码树里的 python 目录。
+    const QString dev = QStringLiteral(
+	"D:/OpendTect/Plugins-Custom/uiGeoDevKit/python" );
+    if ( QFileInfo(dev + QStringLiteral("/geodevkit_train.py")).isFile() )
+	return dev;
+    return inst;
+}
+
+
 void uiGeoDevKitWorkbenchDlg::gatherTraces( std::vector<float>& tr,int ns ) const
 {
     const int want = gridw_*gridh_;
@@ -2058,6 +2102,215 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 }
 
 
+void uiGeoDevKitWorkbenchDlg::runTrainingPython()
+{
+    // ---- 样本配对核对（同名 PNG）-----------------------------------------
+    QMap<QString,QString> labels;
+    for ( const QString& f : unetlabels_ )
+	labels.insert( QFileInfo(f).completeBaseName(), f );
+    int npair = 0;
+    for ( const QString& f : unetimages_ )
+	if ( labels.contains(QFileInfo(f).completeBaseName()) ) npair++;
+    if ( npair<1 || unetimdir_.isEmpty() || unetlabdir_.isEmpty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("请先在「01 训练数据」「02 训练标签」选择两个文件夹，"
+			   "并保证至少有一对同名 PNG。") );
+	return;
+    }
+
+    // ---- Python 解释器 + 基础 ONNX 权重 ----------------------------------
+    const QString pyexe = pythonExe();
+    if ( pyexe.isEmpty() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("未找到装有 numpy+onnx 的 Python 解释器。请设置环境变量 "
+			   "PYTHON_EXE 指向该 python.exe。") );
+	return;
+    }
+    QString base = usermodel_;
+    if ( base.isEmpty() || !base.endsWith(QStringLiteral(".onnx"),Qt::CaseInsensitive)
+	 || !QFileInfo(base).isFile() )
+    {
+	FilePath sd( GetSoftwareDir(false) );
+	base = QStringLiteral("%1/share/GeoDevKit/models/sihe_unet_real.onnx")
+	     .arg( QString(sd.fullPath().buf()) );
+    }
+    if ( !QFileInfo(base).isFile() )
+    {
+	QMessageBox::warning( this, QStringLiteral("U-Net 训练"),
+	    QStringLiteral("未找到基础 ONNX 权重 sihe_unet_real.onnx。") );
+	return;
+    }
+
+    // ---- 训练参数 --------------------------------------------------------
+    int epochs=5, batch=1, validation=20; double lr=0.0001;
+    QString initmode=QStringLiteral("finetune");
+    QString pairing=QStringLiteral("name");
+    for ( int i=0; i<nodes_.size(); i++ )
+	if ( nodes_[i].type==QStringLiteral("unet") )
+	{
+	    const QMap<QString,QString>& prm=nodes_[i].params;
+	    epochs = prm.value(QStringLiteral("epochs"),QStringLiteral("5")).toInt();
+	    batch  = prm.value(QStringLiteral("batch"),QStringLiteral("1")).toInt();
+	    lr     = prm.value(QStringLiteral("lr"),QStringLiteral("0.0001")).toDouble();
+	    validation = prm.value(QStringLiteral("validation"),QStringLiteral("20")).toInt();
+	    const QString iv=prm.value(QStringLiteral("unetInitialization"),
+				       QStringLiteral("finetune"));
+	    initmode = (iv==QStringLiteral("scratch")
+		     || iv==QStringLiteral("同结构从头训练")) ? QStringLiteral("scratch")
+							   : QStringLiteral("finetune");
+	    const QString pv=prm.value(QStringLiteral("unetPairing"),QStringLiteral("name"));
+	    pairing = pv==QStringLiteral("sorted") || pv==QStringLiteral("按文件名排序配对")
+		? QStringLiteral("sorted")
+		: pv==QStringLiteral("shared") || pv==QStringLiteral("共用单张标签")
+		    ? QStringLiteral("shared") : QStringLiteral("name");
+	    break;
+	}
+    const QByteArray ephenv=qgetenv("OD_GEODEVKIT_TRAIN_EPOCHS");
+    if ( !ephenv.isEmpty() ) epochs=ephenv.toInt();
+    const QByteArray batchenv=qgetenv("OD_GEODEVKIT_TRAIN_BATCH");
+    if ( !batchenv.isEmpty() ) batch=batchenv.toInt();
+    const QByteArray valenv=qgetenv("OD_GEODEVKIT_TRAIN_VALIDATION");
+    if ( !valenv.isEmpty() ) validation=valenv.toInt();
+    epochs=qBound(1,epochs,1000); batch=qBound(1,batch,64);
+    lr=qBound(1e-6,lr,0.1); validation=qBound(0,validation,50);
+
+    // ---- 输出 ONNX -------------------------------------------------------
+    const bool autotrain = qgetenv("OD_GEODEVKIT_TRAIN_AUTO")=="1";
+    const QByteArray outenv = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
+    QString outmodel;
+    if ( autotrain && !outenv.isEmpty() )
+	outmodel = QString::fromLocal8Bit( outenv.constData() );
+    else
+	outmodel = QFileDialog::getSaveFileName( this,
+	    QStringLiteral("保存 Python 训练权重"),
+	    QDir(QFileInfo(unetimdir_).absolutePath()).filePath(
+		QStringLiteral("sihe_unet_trained_python.onnx")),
+	    QStringLiteral("ONNX 权重 (*.onnx)") );
+    if ( outmodel.isEmpty() ) return;
+    if ( !outmodel.endsWith(QStringLiteral(".onnx"),Qt::CaseInsensitive) )
+	outmodel += QStringLiteral(".onnx");
+    const QString reportfile = QDir(QFileInfo(outmodel).absolutePath())
+	.filePath( QFileInfo(outmodel).completeBaseName()+QStringLiteral("_report.json") );
+
+    logMsg( QStringLiteral("U-Net Python 训练开始：%1 对，%2 轮，batch=%3，lr=%4，"
+			   "验证=%5%，初始化=%6，配对=%7")
+	.arg(npair).arg(epochs).arg(batch)
+	.arg(QString::number(lr,'g',6)).arg(validation)
+	.arg(initmode).arg(pairing) );
+    logMsg( QStringLiteral("Python：%1 　→　基础权重：%2 　→　输出：%3")
+	.arg(pyexe).arg(base).arg(outmodel) );
+
+    training_ = true; trainabort_ = false;
+    if ( unetstatus_ )
+	unetstatus_->setText( QStringLiteral("Python 训练中… 0/%1 轮").arg(epochs) );
+    setStatus( QStringLiteral("U-Net Python 训练中…") );
+    QApplication::setOverrideCursor( Qt::WaitCursor );
+
+    GeoDevPythonBridge pb;
+    pb.setExecutable( pyexe.toLocal8Bit().constData() );
+    pb.setScriptDir( pythonScriptDir().toLocal8Bit().constData() );
+    BufferString err;
+    const bool ok = pb.trainUnet(
+	unetimdir_.toLocal8Bit().constData(),
+	unetlabdir_.toLocal8Bit().constData(),
+	base.toLocal8Bit().constData(),
+	outmodel.toLocal8Bit().constData(),
+	epochs, batch, lr, validation,
+	initmode.toLatin1().constData(), pairing.toLatin1().constData(),
+	reportfile.toLocal8Bit().constData(), err,
+	[this](const char* ln){
+	    const QString s = QString::fromUtf8(ln);
+	    if ( s.startsWith(QStringLiteral("[gdk-train]"))
+	      || s.contains(QStringLiteral("轮")) || s.contains(QStringLiteral("epoch"))
+	      || s.contains(QStringLiteral("Epoch"))
+	      || s.contains(QStringLiteral("准确度")) || s.contains(QStringLiteral("acc"))
+	      || s.contains(QStringLiteral("损失")) || s.contains(QStringLiteral("loss")) )
+		logMsg( s );
+	},
+	[this](){ return trainabort_; } );
+
+    QApplication::restoreOverrideCursor();
+    training_ = false;
+
+    if ( !ok )
+    {
+	const bool aborted = QString::fromUtf8(QByteArray(err.buf()))
+			     .contains(QStringLiteral("中止"));
+	logMsg( QStringLiteral("U-Net Python 训练%1：%2")
+	    .arg(aborted?QStringLiteral("已停止"):QStringLiteral("失败"))
+	    .arg(QString::fromUtf8(QByteArray(err.buf()))) );
+	if ( unetstatus_ )
+	    unetstatus_->setText( aborted ? QStringLiteral("训练已停止。")
+					  : QStringLiteral("训练失败，详见计算日志。") );
+	setStatus( aborted ? QStringLiteral("训练已停止") : QStringLiteral("训练失败") );
+	return;
+    }
+
+    // 读 JSON 报告，填充统计卡。
+    double trainacc=0., valacc=0., trainloss=0., valloss=0.;
+    int npairsdone=0, ntrain=0, nval=0;
+    bool reportok=false;
+    QFile rf( reportfile );
+    if ( rf.open(QIODevice::ReadOnly) )
+    {
+	const QJsonObject jo = QJsonDocument::fromJson(rf.readAll()).object();
+	reportok = jo.value(QStringLiteral("ok")).toBool(false);
+	npairsdone = jo.value(QStringLiteral("pairs")).toInt(0);
+	ntrain = jo.value(QStringLiteral("ntrain")).toInt(0);
+	nval = jo.value(QStringLiteral("nval")).toInt(0);
+	trainacc = jo.value(QStringLiteral("finalTrainAcc")).toDouble(0.);
+	valacc = jo.value(QStringLiteral("finalValAcc")).toDouble(0.);
+	trainloss = jo.value(QStringLiteral("finalTrainLoss")).toDouble(0.);
+	valloss = jo.value(QStringLiteral("finalValLoss")).toDouble(0.);
+	rf.close();
+    }
+
+    if ( reportok && QFileInfo(outmodel).isFile() )
+    {
+	// Python 训练产出标准 ONNX → 切回 C++ 原生后端，可直接预测。
+	usermodel_ = outmodel;
+	matlabmodel_.clear();
+	if ( backendcombo_ ) backendcombo_->setCurrentIndex(0);
+	setBackend( 0 );
+	if ( ntrain<=0 )
+	    ntrain = qMax(0,npairsdone -
+		(npairsdone*validation/100>0?npairsdone*validation/100:(npairsdone>1?1:0)));
+	if ( traintotalval_ ) traintotalval_->setText( QString::number(ntrain) );
+	if ( trainvalval_ )   trainvalval_->setText( QString::number(nval) );
+	if ( trainlossval_ )  trainlossval_->setText( QString::number(trainloss,'f',5) );
+	if ( trainvallossval_ ) trainvallossval_->setText(
+	    nval>0 ? QString::number(valloss,'f',5) : QStringLiteral("—") );
+	trainstatstext_ = QStringLiteral("训练样本 %1 · 验证样本 %2 · 最终训练损失 %3 · 验证损失 %4")
+	    .arg(ntrain).arg(nval)
+	    .arg(trainloss,0,'f',5).arg(nval>0?QString::number(valloss,'f',5):QStringLiteral("—"));
+
+	const QString msg = QStringLiteral(
+	    "Python 训练完成：训练样本 %1，验证样本 %2，%3 轮。\n"
+	    "最终训练损失 %4，验证损失 %5。\n"
+	    "权重已保存为 %6，并设为当前模型（C++ ONNX 后端，可直接点执行预测）。")
+	    .arg(ntrain).arg(nval).arg(epochs)
+	    .arg(trainloss,0,'f',5)
+	    .arg(nval>0?QString::number(valloss,'f',5):QStringLiteral("—"))
+	    .arg(QFileInfo(outmodel).fileName());
+	if ( unetstatus_ )
+	    unetstatus_->setText( QStringLiteral("Python 训练完成：%1 对 · 损失 %2").arg(npairsdone).arg(trainloss,0,'f',5) );
+	logMsg( msg );
+	setStatus( QStringLiteral("U-Net Python 训练完成") );
+	QMessageBox::information( this, QStringLiteral("U-Net 训练"), msg );
+    }
+    else
+    {
+	logMsg( QStringLiteral("Python 训练完成但报告/权重校验失败：报告=%1 权重=%2")
+	    .arg(reportok?QStringLiteral("OK"):QStringLiteral("无效"))
+	    .arg(QFileInfo(outmodel).isFile()?QStringLiteral("OK"):QStringLiteral("缺失")) );
+	if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("训练产物校验失败，详见日志。") );
+	setStatus( QStringLiteral("训练产物校验失败") );
+    }
+}
+
+
 void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 {
     if ( !start )
@@ -2082,10 +2335,16 @@ void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 	return;
     }
 
-    // 训练引擎选择：0 = C++ 原生（无需 MATLAB），1 = MATLAB trainNetwork。
-    if ( trainenginecombo_ && trainenginecombo_->currentIndex()==0 )
+    // 训练引擎选择：0 = C++ 原生，1 = MATLAB trainNetwork，2 = Python NumPy/ONNX。
+    const int traineng = trainenginecombo_ ? trainenginecombo_->currentIndex() : 0;
+    if ( traineng==0 )
     {
 	runTrainingCpp();
+	return;
+    }
+    if ( traineng==2 )
+    {
+	runTrainingPython();
 	return;
     }
 

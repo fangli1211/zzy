@@ -285,10 +285,13 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 	    unetlabels_ = ldir.entryList( QStringList()<<QStringLiteral("*.png"),
 					  QDir::Files, QDir::Name );
 	    refreshUnetPairs();
-	    // 训练引擎：默认 C++ 原生；OD_GEODEVKIT_TRAIN_ENGINE=matlab 可切 MATLAB。
+	    // 训练引擎：默认 C++ 原生；OD_GEODEVKIT_TRAIN_ENGINE=matlab/python 可切换。
 	    if ( trainenginecombo_ )
+	    {
+		const QByteArray teng = qgetenv("OD_GEODEVKIT_TRAIN_ENGINE");
 		trainenginecombo_->setCurrentIndex(
-		    qgetenv("OD_GEODEVKIT_TRAIN_ENGINE")=="matlab" ? 1 : 0 );
+		    teng=="matlab" ? 1 : (teng=="python" ? 2 : 0) );
+	    }
 	    runTraining( true );
 	    // 可选：训练后立刻用新权重跑一遍预测+评价，验证端到端闭环。
 	    const QByteArray outchk = qgetenv("OD_GEODEVKIT_TRAIN_OUT");
@@ -1267,10 +1270,12 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildUnetPage()
     engrow->addWidget( new QLabel( QStringLiteral("训练引擎") ) );
     trainenginecombo_ = new QComboBox;
     trainenginecombo_->addItems( { QStringLiteral("C++ 原生（无需 MATLAB）"),
-				   QStringLiteral("MATLAB trainNetwork") } );
+				   QStringLiteral("MATLAB trainNetwork"),
+				   QStringLiteral("Python 引擎（NumPy/ONNX）") } );
     trainenginecombo_->setToolTip( QStringLiteral(
 	"C++ 原生：自研前向/反向训练，直接读写 ONNX 权重，无需 MATLAB；\n"
-	"MATLAB trainNetwork：沿用现有 .mat 权重脚本。") );
+	"MATLAB trainNetwork：沿用现有 .mat 权重脚本；\n"
+	"Python 引擎：纯 NumPy + onnx 明文训练脚本，产出 ONNX，无需 torch/MATLAB。") );
     engrow->addWidget( trainenginecombo_ );
     engrow->addStretch( 1 );
     l->addLayout( engrow );
