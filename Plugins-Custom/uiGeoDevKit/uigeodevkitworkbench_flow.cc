@@ -1018,8 +1018,8 @@ void uiGeoDevKitWorkbenchDlg::viewAttribute()
     }
     datasource_ = QStringLiteral("attribute");
     if ( srccombo_ ) srccombo_->setCurrentIndex( 2 );
-    viewtabs_->setCurrentIndex( TabEval );
-    renderGrid();
+    viewtabs_->setCurrentIndex( TabAttr );
+    refreshAttrPage();
     setStatus( QStringLiteral("沿层属性视图") );
 }
 
@@ -1034,8 +1034,8 @@ void uiGeoDevKitWorkbenchDlg::viewPrediction()
     }
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex( 3 );
-    viewtabs_->setCurrentIndex( TabEval );
-    renderGrid();
+    viewtabs_->setCurrentIndex( TabPred );
+    refreshPredPage();
     setStatus( QStringLiteral("U-Net 预测结果视图") );
 }
 
@@ -1711,6 +1711,7 @@ void uiGeoDevKitWorkbenchDlg::runUnet()
     datasource_ = QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
+    refreshPredPage();   // 预测页同步刷新（切到「预测」页即可看断层概率图）
     logMsg( QStringLiteral("U-Net 推理完成：208×240 → 2 类概率；输入源=%1；后端=%2。")
 	    .arg( !attr_.empty() ? QStringLiteral("导入的沿层属性图")
 				: QStringLiteral("小波重构体网格") )
@@ -1890,7 +1891,7 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
     }
 
     // ---- 训练参数 --------------------------------------------------------
-    int epochs=5, batch=1; double lr=0.0001;
+    int epochs=5, batch=1, validation=20; double lr=0.0001;
     QString initmode=QStringLiteral("finetune");
     for ( int i=0; i<nodes_.size(); i++ )
 	if ( nodes_[i].type==QStringLiteral("unet") )
@@ -1899,6 +1900,7 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 	    epochs = prm.value(QStringLiteral("epochs"),QStringLiteral("5")).toInt();
 	    batch  = prm.value(QStringLiteral("batch"),QStringLiteral("1")).toInt();
 	    lr     = prm.value(QStringLiteral("lr"),QStringLiteral("0.0001")).toDouble();
+	    validation = prm.value(QStringLiteral("validation"),QStringLiteral("20")).toInt();
 	    const QString iv=prm.value(QStringLiteral("unetInitialization"),
 				       QStringLiteral("finetune"));
 	    initmode = (iv==QStringLiteral("scratch")
@@ -1906,6 +1908,7 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 							   : QStringLiteral("finetune");
 	    break;
 	}
+    validation=qBound(0,validation,50);
     const QByteArray ephenv=qgetenv("OD_GEODEVKIT_TRAIN_EPOCHS");
     if ( !ephenv.isEmpty() ) epochs=ephenv.toInt();
     const QByteArray batchenv=qgetenv("OD_GEODEVKIT_TRAIN_BATCH");
@@ -1981,14 +1984,21 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
 	trainer.setSamples( samples );
 	GeoDevTrain::TrainParams p;
 	p.epochs_=epochs; p.batch_=batch; p.lr_=(float)lr;
+	p.validation_ = validation;
 	p.finetune_ = initmode!=QStringLiteral("scratch");
-	GeoDevTrain::Progress prog = [this,epochs](const GeoDevTrain::EpochInfo& e){
+	// 迭代数 = 轮次 × 每轮步数（每轮步数 = ceil(训练样本 / batch)）。
+	const int ntraineff = samples.size() - (validation>0
+	    ? qBound(0,(int)(samples.size()*validation/100.0),(int)samples.size()-1) : 0);
+	const int stepsPerEpoch = std::max(1,(ntraineff + batch - 1)/batch);
+	GeoDevTrain::Progress prog = [this,epochs,stepsPerEpoch](const GeoDevTrain::EpochInfo& e){
 	    QCoreApplication::processEvents();
+	    const int iter = e.epoch_ * stepsPerEpoch;
 	    if ( unetstatus_ )
-		unetstatus_->setText( QStringLiteral("C++ 训练… %1/%2 轮  loss=%3")
-		    .arg(e.epoch_).arg(epochs).arg(e.loss_,0,'f',4) );
-	    setStatus( QStringLiteral("C++ 训练 第 %1/%2 轮，loss=%3，acc=%4")
-		.arg(e.epoch_).arg(epochs).arg(e.loss_,0,'f',4).arg(e.acc_,0,'f',3) );
+		unetstatus_->setText( QStringLiteral("训练轮次 %1/%2 · 迭代 %3 · 损失 %4")
+		    .arg(e.epoch_).arg(epochs).arg(iter).arg(e.loss_,0,'f',5) );
+	    setStatus( QStringLiteral("C++ 训练 第 %1/%2 轮，迭代 %3，loss=%4，acc=%5，val=%6")
+		.arg(e.epoch_).arg(epochs).arg(iter)
+		.arg(e.loss_,0,'f',4).arg(e.acc_,0,'f',3).arg(e.valloss_,0,'f',4) );
 	    return !traincppabort_;
 	};
 	ok = trainer.train( p, prog,
@@ -2016,12 +2026,34 @@ void uiGeoDevKitWorkbenchDlg::runTrainingCpp()
     matlabmodel_.clear();
     if ( backendcombo_ ) backendcombo_->setCurrentIndex(0);
     setBackend( 0 );
+
+    // 训练完成统计卡：训练样本 / 验证样本 / 最终训练损失 / 验证损失。
+    const int nval = (validation>0
+	? qBound(0,(int)(samples.size()*validation/100.0),(int)samples.size()-1) : 0);
+    const int ntrain = (int)samples.size() - nval;
+    float finalLoss=0.f, finalValLoss=0.f;
+    const auto& hist = trainer.history();
+    if ( !hist.empty() ) { finalLoss=hist.back().loss_; finalValLoss=hist.back().valloss_; }
+    if ( traintotalval_ ) traintotalval_->setText( QString::number(ntrain) );
+    if ( trainvalval_ )   trainvalval_->setText( QString::number(nval) );
+    if ( trainlossval_ )  trainlossval_->setText( QString::number(finalLoss,'f',5) );
+    if ( trainvallossval_ ) trainvallossval_->setText(
+	nval>0 ? QString::number(finalValLoss,'f',5) : QStringLiteral("—") );
+    trainstatstext_ = QStringLiteral("训练样本 %1 · 验证样本 %2 · 最终训练损失 %3 · 验证损失 %4")
+	.arg(ntrain).arg(nval)
+	.arg(finalLoss,0,'f',5).arg(nval>0?QString::number(finalValLoss,'f',5):QStringLiteral("—"));
+
     const QString msg = QStringLiteral(
-	"C++ 训练完成：%1 对样本，%2 轮。\n权重已保存为 %3，并设为当前模型（C++ 原生后端）。\n"
+	"C++ 训练完成：训练样本 %1，验证样本 %2，%3 轮。\n"
+	"最终训练损失 %4，验证损失 %5。\n"
+	"权重已保存为 %6，并设为当前模型（C++ 原生后端）。\n"
 	"现在点「执行预测」即可用新权重推理。")
-	.arg(samples.size()).arg(epochs).arg(outmodel);
+	.arg(ntrain).arg(nval).arg(epochs)
+	.arg(finalLoss,0,'f',5)
+	.arg(nval>0?QString::number(finalValLoss,'f',5):QStringLiteral("—"))
+	.arg(outmodel);
+    if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("训练轮次 %1/%1 · 训练完成").arg(epochs) );
     logMsg( msg );
-    if ( unetstatus_ ) unetstatus_->setText( QStringLiteral("C++ 训练完成（%1 轮）").arg(epochs) );
     QMessageBox::information( this, QStringLiteral("U-Net 训练"), msg );
 }
 
@@ -2221,6 +2253,18 @@ void uiGeoDevKitWorkbenchDlg::runTraining( bool start )
 	saveBackend();
 	if ( backendcombo_ ) backendcombo_->setCurrentIndex( 1 );
 	setBackend( 1 );   // 训练权重是 MATLAB .mat，切到 MATLAB 后端推理
+	// 训练完成统计卡（MATLAB 路径）：从 JSON 报告取最终损失。
+	{
+	    const int nv = qMax(0,npairsdone);
+	    if ( traintotalval_ ) traintotalval_->setText( QString::number(nv) );
+	    if ( trainvalval_ )   trainvalval_->setText( qgetenv("OD_GEODEVKIT_TRAIN_VALIDATION").isEmpty()
+		? QStringLiteral("—") : QString::fromLocal8Bit(qgetenv("OD_GEODEVKIT_TRAIN_VALIDATION").constData()) );
+	    if ( trainlossval_ )  trainlossval_->setText( QString::number(trainloss,'f',5) );
+	    if ( trainvallossval_ ) trainvallossval_->setText(
+		valloss>0. ? QString::number(valloss,'f',5) : QStringLiteral("—") );
+	    trainstatstext_ = QStringLiteral("训练样本 %1 · 训练损失 %2 · 验证损失 %3")
+		.arg(nv).arg(trainloss,0,'f',5).arg(valloss,0,'f',4);
+	}
 	if ( unetstatus_ )
 	    unetstatus_->setText( QStringLiteral("训练完成：%1 对，训练准确度 %2%"
 				 "%3，权重 %4（已切换 MATLAB 后端，可直接点执行预测）")
@@ -2280,6 +2324,7 @@ void uiGeoDevKitWorkbenchDlg::importProbability()
     datasource_=QStringLiteral("result");
     if ( srccombo_ ) srccombo_->setCurrentIndex(3);
     viewtabs_->setCurrentIndex( TabEval ); refreshEvaluationPage();
+    refreshPredPage();
     logMsg( QStringLiteral("已导入概率矩阵：%1 个值").arg(prob_.size()) );
 }
 

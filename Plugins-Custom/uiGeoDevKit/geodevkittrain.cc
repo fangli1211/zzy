@@ -719,17 +719,30 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
     std::mt19937 rng(p.seed_);
     const int ns=(int)impl_->samples_.size();
     std::vector<int> order(ns); for ( int i=0; i<ns; i++ ) order[i]=i;
+    std::shuffle(order.begin(),order.end(),rng);
+
+    // 训练/验证划分：validation_ 为保留作验证的百分比（0=不划分）。
+    // 至少留 1 个训练样本；验证样本不足 1 个时不划分。
+    int nval = (int)(ns * (double)std::max(0,p.validation_) / 100.0);
+    if ( p.validation_>0 && nval<1 && ns>=2 ) nval=1;
+    if ( nval>ns-1 ) nval=ns-1;
+    if ( nval<0 ) nval=0;
+    const int ntrain = ns - nval;
+    const std::vector<int> trainidx( order.begin(), order.begin()+ntrain );
+    const std::vector<int> validx( order.begin()+ntrain, order.end() );
 
     std::map<std::string,Tensor> m,v;
     int step=0;
     for ( int ep=0; ep<p.epochs_; ep++ )
     {
-	std::shuffle(order.begin(),order.end(),rng);
+	// 每轮重新打乱训练集顺序（验证集固定不参与梯度更新）。
+	std::vector<int> trainorder( trainidx );
+	std::shuffle(trainorder.begin(),trainorder.end(),rng);
 	EpochInfo ei; ei.epoch_=ep+1;
 	float totloss=0.f; int totpx=0, hit=0;
-	for ( int si=0; si<ns; si++ )
+	for ( int si=0; si<(int)trainorder.size(); si++ )
 	{
-	    const Sample& s=impl_->samples_[order[si]];
+	    const Sample& s=impl_->samples_[trainorder[si]];
 	    std::map<std::string,Tensor> act;
 	    std::vector<std::map<std::string,Tensor> > cache;
 	    impl_->forward(s.img_,act,cache,true);
@@ -754,9 +767,36 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
 	}
 	ei.loss_=totloss/std::max(1,totpx);
 	ei.acc_=(float)hit/std::max(1,totpx);
+	// 验证集：仅前向，不更新权重。
+	if ( !validx.empty() )
+	{
+	    float vloss=0.f; int vhit=0, vpx=0;
+	    for ( int vi : validx )
+	    {
+		const Sample& s=impl_->samples_[vi];
+		std::map<std::string,Tensor> act;
+		std::vector<std::map<std::string,Tensor> > cache;
+		impl_->forward(s.img_,act,cache,false);
+		const std::string& last=impl_->nodes_.back().out_[0];
+		const Tensor& prob=act[last];
+		for ( int q=0; q<prob.h()*prob.w(); q++ )
+		{
+		    const int y=s.lab_.data_[q]?1:0;
+		    const float p0=prob.data_[q*2], p1=prob.data_[q*2+1];
+		    const float pc=y?p1:p0;
+		    vloss += -std::log(std::max(pc,1e-6f));
+		    if ( (pc>0.5f)==(y>0) ) vhit++;
+		    vpx++;
+		}
+	    }
+	    ei.valloss_=vloss/std::max(1,vpx);
+	    ei.valacc_=(float)vhit/std::max(1,vpx);
+	}
 	history_.push_back(ei);
 	if ( log ) log("epoch " + std::to_string(ep+1) + "/" + std::to_string(p.epochs_) +
-		       " loss=" + std::to_string(ei.loss_) + " acc=" + std::to_string(ei.acc_));
+		       " loss=" + std::to_string(ei.loss_) + " acc=" + std::to_string(ei.acc_) +
+		       " valloss=" + std::to_string(ei.valloss_) +
+		       " valacc=" + std::to_string(ei.valacc_));
 	if ( progress && !progress(ei) ) { errmsg_="aborted by user"; return false; }
     }
     return true;

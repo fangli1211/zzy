@@ -82,6 +82,7 @@ ________________________________________________________________________
 #include <QPlainTextEdit>
 #include <QRect>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -316,10 +317,10 @@ uiGeoDevKitWorkbenchDlg::uiGeoDevKitWorkbenchDlg( QWidget* p )
 	}
     }
 
-    // 逐页布局验收：OD_GEODEVKIT_TAB=<0..5> 在所有数据钩子执行完之后
+    // 逐页布局验收：OD_GEODEVKIT_TAB=<0..8> 在所有数据钩子执行完之后
     // 再切页并延迟渲染，避免被上面的 WAVELET_VIEW/PLAN_VIEW 钩子覆盖，
     // 也确保 currentChanged 信号已连好、attachGraphicsView 已挂载。
-    // 0流程图 1剖面 2平面 3三维 4评价 5U-Net。
+    // 0流程图 1剖面 2平面 3三维 4属性 5U-Net 6预测 7评价 8日志。
     const QByteArray tabq = qgetenv("OD_GEODEVKIT_TAB");
     if ( !tabq.isEmpty() )
     {
@@ -649,9 +650,14 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
 	    setStatus( QStringLiteral("三维 · 小波重构体") );
 	} );
     }
+    // 参考软件九页签：属性(4) / U-Net(5) / 预测(6) / 评价(7) / 日志(8)。
+    // 属性页插在三维之后、U-Net 之前；预测页插在 U-Net 之后、评价之前。
+    viewtabs_->addTab( buildAttrPage(), QStringLiteral("属性") );
+    viewtabs_->addTab( buildUnetPage(), QStringLiteral("U-Net") );
+    viewtabs_->addTab( buildPredPage(), QStringLiteral("预测") );
     evalpage_ = buildEvalPage();
     viewtabs_->addTab( evalpage_, QStringLiteral("评价") );
-    viewtabs_->addTab( buildUnetPage(), QStringLiteral("U-Net 训练与预测") );
+    viewtabs_->addTab( buildLogPage(), QStringLiteral("日志") );
 
     // 剖面/平面工具栏：完全按原软件 DWT-U-Net 属性识别 · 剖面/平面页布局。
     // 四行工具栏装进独立容器 sectoolbar_，由 attachGraphicsView() 随当前
@@ -1281,6 +1287,33 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildUnetPage()
     acts->addWidget( look ); acts->addWidget( evalp );
     acts->addWidget( save ); acts->addWidget( imp );
     l->addLayout( acts );
+
+    // 训练完成统计卡（对齐原软件 training-stats）：训练样本 / 验证样本 /
+    // 最终训练损失 / 验证损失。训练完成后由 runTrainingCpp/runTraining 填充。
+    QHBoxLayout* tstats = new QHBoxLayout;
+    auto statcard = [this,tstats]( const QString& title,QLabel*& val ){
+	QFrame* card = new QFrame;
+	card->setStyleSheet( QStringLiteral(
+	    "QFrame{background:#fff;border:1px solid #dce4ef;border-radius:6px;}" ) );
+	QVBoxLayout* cv = new QVBoxLayout( card );
+	cv->setContentsMargins( 6,6,6,6 );
+	QLabel* t = new QLabel( title );
+	t->setAlignment( Qt::AlignCenter );
+	t->setStyleSheet( QStringLiteral("color:#64748b;font-size:11px;") );
+	val = new QLabel( QStringLiteral("—") );
+	val->setAlignment( Qt::AlignCenter );
+	val->setMinimumHeight( 24 );
+	val->setStyleSheet( QStringLiteral(
+	    "color:#253d5d;font-size:15px;font-weight:bold;" ) );
+	cv->addWidget( t ); cv->addWidget( val );
+	tstats->addWidget( card, 1 );
+    };
+    statcard( QStringLiteral("训练样本"), traintotalval_ );
+    statcard( QStringLiteral("验证样本"), trainvalval_ );
+    statcard( QStringLiteral("最终训练损失"), trainlossval_ );
+    statcard( QStringLiteral("验证损失"), trainvallossval_ );
+    l->addLayout( tstats );
+
     QObject::connect( train, &QPushButton::clicked, this, [this](){
 	runTraining( true ); } );
     QObject::connect( stop, &QPushButton::clicked, this, [this](){
@@ -1312,6 +1345,324 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildUnetPage()
     } );
     refreshUnetPairs();
     return page;
+}
+
+
+// ====================================================================
+// 属性页（对齐参考软件 attribute-panel）：展示沿层属性图 + 色标 + 元信息。
+// ====================================================================
+QWidget* uiGeoDevKitWorkbenchDlg::buildAttrPage()
+{
+    QWidget* page = new QWidget;
+    QVBoxLayout* l = new QVBoxLayout( page );
+    l->setContentsMargins( 10,8,10,8 );
+    l->setSpacing( 6 );
+
+    QHBoxLayout* head = new QHBoxLayout;
+    QLabel* h = new QLabel( QStringLiteral("沿层属性") );
+    h->setStyleSheet( QStringLiteral("font-size:16px;font-weight:600;") );
+    head->addWidget( h );
+    head->addStretch( 1 );
+    head->addWidget( new QLabel( QStringLiteral(
+	"数据源：沿层属性计算 / 导入属性 PNG") ) );
+    l->addLayout( head );
+
+    QHBoxLayout* ctl = new QHBoxLayout;
+    ctl->addWidget( new QLabel( QStringLiteral("色标") ) );
+    attrpalcombo_ = new QComboBox;
+    attrpalcombo_->addItems( { QStringLiteral("地震振幅色标"),
+	QStringLiteral("红白蓝"), QStringLiteral("灰度"),
+	QStringLiteral("断层概率") } );
+    ctl->addWidget( attrpalcombo_ );
+    ctl->addStretch( 1 );
+    attrviewinfo_ = new QLabel( QStringLiteral("尚未计算属性") );
+    attrviewinfo_->setStyleSheet( QStringLiteral("color:#60758c;font-size:11px;") );
+    ctl->addWidget( attrviewinfo_ );
+    l->addLayout( ctl );
+
+    attrview_ = new QLabel;
+    attrview_->setAlignment( Qt::AlignCenter );
+    attrview_->setMinimumHeight( 360 );
+    attrview_->setStyleSheet( QStringLiteral(
+	"background:#111c2b;border:1px solid #2a3b50;border-radius:6px;" ) );
+    l->addWidget( attrview_, 1 );
+
+    QObject::connect( attrpalcombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, [this](){ refreshAttrPage(); } );
+    refreshAttrPage();
+    return page;
+}
+
+
+void uiGeoDevKitWorkbenchDlg::refreshAttrPage()
+{
+    if ( !attrview_ ) return;
+    if ( attr_.empty() )
+    {
+	attrview_->setText( QStringLiteral(
+	    "请先执行「沿层属性计算」或导入属性 PNG。") );
+	attrview_->setStyleSheet( QStringLiteral(
+	    "background:#111c2b;color:#8aa0bb;border:1px solid #2a3b50;"
+	    "border-radius:6px;font-size:13px;" ) );
+	if ( attrviewinfo_ )
+	    attrviewinfo_->setText( QStringLiteral("尚未计算属性") );
+	return;
+    }
+    attrview_->setStyleSheet( QStringLiteral(
+	"background:#111c2b;border:1px solid #2a3b50;border-radius:6px;" ) );
+    const int w = attrfromfile_ && attrimgw_>0 ? attrimgw_ : gridw_;
+    const int h = attrfromfile_ && attrimgh_>0 ? attrimgh_ : gridh_;
+    if ( w<=0 || h<=0 ) return;
+    const float mn = *std::min_element( attr_.begin(), attr_.end() );
+    const float mx = *std::max_element( attr_.begin(), attr_.end() );
+    const QString pal = attrpalcombo_ ? attrpalcombo_->currentText()
+				      : QStringLiteral("地震振幅色标");
+    QImage img = gridImage( attr_, w, h, mn, mx, pal, false );
+    if ( img.isNull() ) return;
+    const QPixmap pm = QPixmap::fromImage( img );
+    attrview_->setPixmap( pm.scaledToWidth(
+	std::max( 200, attrview_->width()-16 ), Qt::SmoothTransformation ) );
+    if ( attrviewinfo_ )
+	attrviewinfo_->setText( QStringLiteral("%1 · %2×%3 · 范围 %4 ~ %5")
+	    .arg( attrfromfile_ ? QStringLiteral("导入属性图") : QStringLiteral("沿层属性") )
+	    .arg(w).arg(h).arg(mn,0,'g',4).arg(mx,0,'g',4) );
+}
+
+
+// ====================================================================
+// 预测页（对齐参考软件 prediction-panel）：断层概率图 + 阈值滑块 +
+// 概率色标 + Inline 剖面 / 复位视角 + 导出 PNG + 评价当前预测。
+// ====================================================================
+QWidget* uiGeoDevKitWorkbenchDlg::buildPredPage()
+{
+    QWidget* page = new QWidget;
+    QVBoxLayout* l = new QVBoxLayout( page );
+    l->setContentsMargins( 10,8,10,8 );
+    l->setSpacing( 6 );
+
+    QHBoxLayout* head = new QHBoxLayout;
+    QLabel* h = new QLabel( QStringLiteral("U-Net 预测") );
+    h->setStyleSheet( QStringLiteral("font-size:16px;font-weight:600;") );
+    head->addWidget( h );
+    predviewinfo_ = new QLabel( QStringLiteral("—") );
+    predviewinfo_->setStyleSheet( QStringLiteral("color:#60758c;font-size:12px;") );
+    head->addWidget( predviewinfo_ );
+    head->addStretch( 1 );
+    QPushButton* evcur = new QPushButton( QStringLiteral("评价当前预测") );
+    evcur->setCursor( Qt::PointingHandCursor );
+    head->addWidget( evcur );
+    l->addLayout( head );
+
+    QHBoxLayout* ctl = new QHBoxLayout;
+    QComboBox* dircombo = new QComboBox;
+    dircombo->addItems( { QStringLiteral("Inline 剖面"),
+			  QStringLiteral("Crossline 剖面") } );
+    predpalcombo_ = new QComboBox;
+    predpalcombo_->addItems( { QStringLiteral("断层概率"),
+	QStringLiteral("地震振幅色标"), QStringLiteral("红白蓝"),
+	QStringLiteral("灰度") } );
+    QPushButton* reset = new QPushButton( QStringLiteral("复位视角") );
+    ctl->addWidget( dircombo ); ctl->addWidget( predpalcombo_ );
+    ctl->addWidget( reset );
+    ctl->addStretch( 1 );
+    QLabel* dim = new QLabel( QStringLiteral("240 × 208 · Inline 概率") );
+    dim->setStyleSheet( QStringLiteral("color:#8aa0bb;font-size:11px;") );
+    ctl->addWidget( dim );
+    l->addLayout( ctl );
+
+    QHBoxLayout* thr = new QHBoxLayout;
+    thr->addWidget( new QLabel( QStringLiteral("阈值") ) );
+    predthrslider_ = new QSlider( Qt::Horizontal );
+    predthrslider_->setRange( 0, 100 );
+    predthrslider_->setValue( 50 );
+    thr->addWidget( predthrslider_, 1 );
+    predthrval_ = new QLabel( QStringLiteral("0.50") );
+    predthrval_->setMinimumWidth( 40 );
+    thr->addWidget( predthrval_ );
+    // 断层概率色标（蓝→绿→红），与评价页一致。
+    {
+	QLabel* swatch = new QLabel;
+	QPixmap sp( 160, 12 );
+	QPainter pp( &sp );
+	QLinearGradient g( 0,0,160,0 );
+	g.setColorAt( 0.0, QColor(35,80,190) );
+	g.setColorAt( 0.5, QColor(120,180,130) );
+	g.setColorAt( 1.0, QColor(245,62,62) );
+	pp.fillRect( sp.rect(), g ); pp.end();
+	swatch->setPixmap( sp );
+	thr->addWidget( swatch );
+    }
+    l->addLayout( thr );
+
+    predview_ = new QLabel;
+    predview_->setAlignment( Qt::AlignCenter );
+    predview_->setMinimumHeight( 380 );
+    predview_->setStyleSheet( QStringLiteral(
+	"background:#111c2b;border:1px solid #2a3b50;border-radius:6px;" ) );
+    l->addWidget( predview_, 1 );
+
+    QHBoxLayout* foot = new QHBoxLayout;
+    predviewstatus_ = new QLabel( QStringLiteral("尚未执行 U-Net 推理") );
+    predviewstatus_->setStyleSheet( QStringLiteral("color:#8aa0bb;font-size:12px;") );
+    foot->addWidget( predviewstatus_ );
+    foot->addStretch( 1 );
+    QPushButton* exppng = new QPushButton( QStringLiteral("导出 PNG") );
+    exppng->setCursor( Qt::PointingHandCursor );
+    foot->addWidget( exppng );
+    l->addLayout( foot );
+
+    QObject::connect( evcur, &QPushButton::clicked, this, [this](){
+	for ( int i=0; i<nodes_.size(); i++ )
+	    if ( nodes_[i].type==QStringLiteral("posterior")
+	      || nodes_[i].type==QStringLiteral("confusion") )
+		nodes_[i].params.insert( QStringLiteral("source"),
+					 QStringLiteral("U-Net 模型") );
+	refreshFlowList(); viewEvaluation(); } );
+    QObject::connect( exppng, &QPushButton::clicked, this, [this](){ exportPredPNG(); } );
+    QObject::connect( predthrslider_, &QSlider::valueChanged, this, [this](int v){
+	if ( predthrval_ ) predthrval_->setText( QString::number(v/100.,'f',2) );
+	refreshPredPage();
+    } );
+    QObject::connect( predpalcombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+		      this, [this](){ refreshPredPage(); } );
+    QObject::connect( reset, &QPushButton::clicked, this, [this](){
+	if ( predthrslider_ ) predthrslider_->setValue(50);
+	if ( predpalcombo_ ) predpalcombo_->setCurrentIndex(0);
+	refreshPredPage();
+    } );
+    refreshPredPage();
+    return page;
+}
+
+
+void uiGeoDevKitWorkbenchDlg::refreshPredPage()
+{
+    if ( !predview_ ) return;
+    if ( !hasprob_ || prob_.empty() )
+    {
+	predview_->setText( QStringLiteral(
+	    "请先执行 U-Net 推理或导入概率矩阵。") );
+	predview_->setStyleSheet( QStringLiteral(
+	    "background:#111c2b;color:#8aa0bb;border:1px solid #2a3b50;"
+	    "border-radius:6px;font-size:13px;" ) );
+	if ( predviewstatus_ )
+	    predviewstatus_->setText( QStringLiteral("尚未执行 U-Net 推理") );
+	if ( predviewinfo_ ) predviewinfo_->setText( QStringLiteral("—") );
+	return;
+    }
+    predview_->setStyleSheet( QStringLiteral(
+	"background:#111c2b;border:1px solid #2a3b50;border-radius:6px;" ) );
+    const int w = probw_>0?probw_:gridw_, h = probh_>0?probh_:gridh_;
+    if ( w<=0 || h<=0 ) return;
+    const QString pal = predpalcombo_ ? predpalcombo_->currentText()
+				      : QStringLiteral("断层概率");
+    const float thr = predthrslider_ ? predthrslider_->value()/100.f : 0.5f;
+    QImage grid( w, h, QImage::Format_RGB32 );
+    for ( int y=0; y<h; y++ )
+	for ( int x=0; x<w; x++ )
+	{
+	    const float v = prob_[(size_t)y*w+x];
+	    if ( pal==QStringLiteral("断层概率") )
+	    {
+		// 阈值以下为背景（深蓝），以上按 蓝→绿→红 渐变。
+		QColor c;
+		if ( v<thr ) c = QColor(18,34,58);
+		else
+		{
+		    const float t = std::max(0.f,std::min(1.f,(v-thr)/(1.f-thr+1e-6f)));
+		    c = QColor( (int)(35+210*t), (int)(80+100*t), (int)(190-130*t) );
+		}
+		grid.setPixel( x, y, c.rgb() );
+	    }
+	    else
+	    {
+		grid.setPixel( x, y, amplitudeColor(2.f*v-1.f, pal) );
+	    }
+	}
+    const QPixmap pm = QPixmap::fromImage( grid );
+    predview_->setPixmap( pm.scaledToWidth(
+	std::max( 200, predview_->width()-16 ), Qt::SmoothTransformation ) );
+    if ( predviewstatus_ )
+	predviewstatus_->setText( QStringLiteral("已完成 U-Net 推理 · 阈值 %1")
+	    .arg(thr,0,'f',2) );
+    if ( predviewinfo_ )
+	predviewinfo_->setText( QStringLiteral("自训练 U-Net · %1 · %2×%3")
+	    .arg( attrfromfile_ ? QStringLiteral("导入属性图") : QStringLiteral("沿层属性") )
+	    .arg(w).arg(h) );
+}
+
+
+void uiGeoDevKitWorkbenchDlg::exportPredPNG()
+{
+    const QPixmap pm = predview_ ? predview_->pixmap() : QPixmap();
+    if ( pm.isNull() )
+    {
+	QMessageBox::information( this, QStringLiteral("导出 PNG"),
+	    QStringLiteral("请先执行 U-Net 推理，生成断层概率图。") );
+	return;
+    }
+    const QString fn = QFileDialog::getSaveFileName( this,
+	QStringLiteral("导出断层概率图"),
+	QDir::homePath() + QStringLiteral("/unet_prediction.png"),
+	QStringLiteral("PNG 图像 (*.png)") );
+    if ( fn.isEmpty() ) return;
+    if ( pm.save(fn) )
+    {
+	logMsg( QStringLiteral("预测页已导出 PNG：%1").arg(fn) );
+	setStatus( QStringLiteral("已导出断层概率图：%1").arg(QFileInfo(fn).fileName()) );
+    }
+    else
+	QMessageBox::warning( this, QStringLiteral("导出 PNG"),
+	    QStringLiteral("保存失败，请检查路径权限。") );
+}
+
+
+// ====================================================================
+// 日志页（对齐参考软件 log-panel）：完整展示计算日志，可清空。
+// ====================================================================
+QWidget* uiGeoDevKitWorkbenchDlg::buildLogPage()
+{
+    QWidget* page = new QWidget;
+    QVBoxLayout* l = new QVBoxLayout( page );
+    l->setContentsMargins( 10,8,10,8 );
+    l->setSpacing( 6 );
+
+    QHBoxLayout* head = new QHBoxLayout;
+    QLabel* h = new QLabel( QStringLiteral("计算日志") );
+    h->setStyleSheet( QStringLiteral("font-size:16px;font-weight:600;") );
+    head->addWidget( h );
+    head->addStretch( 1 );
+    QPushButton* clear = new QPushButton( QStringLiteral("清空日志") );
+    head->addWidget( clear );
+    l->addLayout( head );
+
+    logpagefld_ = new QPlainTextEdit;
+    logpagefld_->setReadOnly( true );
+    logpagefld_->setStyleSheet( QStringLiteral(
+	"QPlainTextEdit{background:#0e1622;color:#b9cee6;font-family:Consolas,"
+	"monospace;font-size:12px;border:1px solid #2a3b50;border-radius:6px;}" ) );
+    l->addWidget( logpagefld_, 1 );
+
+    // 把已有日志镜像过来。
+    if ( logfld_ ) logpagefld_->setPlainText( logfld_->toPlainText() );
+    QObject::connect( clear, &QPushButton::clicked, this, [this](){
+	if ( logpagefld_ ) logpagefld_->clear();
+	if ( logfld_ ) logfld_->clear();
+	logMsg( QStringLiteral("日志已清空") );
+    } );
+    return page;
+}
+
+
+void uiGeoDevKitWorkbenchDlg::evaluateExistingProbability()
+{
+    if ( !hasprob_ || prob_.empty() )
+    {
+	QMessageBox::information( this, QStringLiteral("评价已有概率"),
+	    QStringLiteral("当前没有概率图。请先执行 U-Net 推理或导入概率矩阵。") );
+	return;
+    }
+    if ( evalmode_==1 ) runConfusion(); else runPosterior();
 }
 
 
@@ -1431,6 +1782,16 @@ void uiGeoDevKitWorkbenchDlg::connectSignals()
     QObject::connect( viewtabs_, &QTabWidget::currentChanged, this,
 		      [this](int idx){
 			  attachGraphicsView();
+			  if ( idx==TabAttr ) { refreshAttrPage(); return; }
+			  if ( idx==TabPred ) { refreshPredPage(); return; }
+			  if ( idx==TabLog )
+			  {
+			      // 进入日志页时同步一次底部日志，补齐构建期消息。
+			      if ( logpagefld_ && logfld_ &&
+				   logpagefld_->toPlainText()!=logfld_->toPlainText() )
+				  logpagefld_->setPlainText( logfld_->toPlainText() );
+			      return;
+			  }
 			  if ( idx!=TabFlow && idx!=TabUnet ) renderView();
 		      } );
     QObject::connect( srccombo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -2177,9 +2538,13 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildEvalPage()
     QPushButton* calc = new QPushButton( QStringLiteral("计算后验概率") );
     calc->setStyleSheet( QStringLiteral(
 	"QPushButton{background:#3568be;color:#fff;border:1px solid #2a559c;padding:6px 14px;}") );
+    QPushButton* evalexist = new QPushButton( QStringLiteral("评价已有概率") );
+    evalexist->setToolTip( QStringLiteral(
+	"对当前已导入/已生成的概率图重新计算指标，不重新执行 U-Net 推理。") );
     evalstatus_ = new QLabel( QStringLiteral("待计算") );
     evalstatus_->setStyleSheet( QStringLiteral("color:#8aa0bb;font-size:12px;") );
-    run->addWidget( calc ); run->addWidget( evalstatus_ ); run->addStretch( 1 );
+    run->addWidget( calc ); run->addWidget( evalexist );
+    run->addWidget( evalstatus_ ); run->addStretch( 1 );
     vl->addLayout( run );
 
     // 输入摘要（原软件 evaluation-input-summary）
@@ -2303,6 +2668,8 @@ QWidget* uiGeoDevKitWorkbenchDlg::buildEvalPage()
 	    loadEvaluationDemo();
 	if ( evalmode_==0 ) runPosterior(); else runConfusion();
     } );
+    QObject::connect( evalexist, &QPushButton::clicked, this, [this](){
+	evaluateExistingProbability(); } );
     QObject::connect( ia, &QPushButton::clicked, this, [this](){ importAttributeImage(); } );
     QObject::connect( ip, &QPushButton::clicked, this, [this](){ importProbability(); } );
     QObject::connect( it, &QPushButton::clicked, this, [this](){ importTruth(); } );
@@ -2780,9 +3147,10 @@ void uiGeoDevKitWorkbenchDlg::attachGraphicsView()
 {
     if ( !gview_ || !viewtabs_ ) return;
     const int tab = viewtabs_->currentIndex();
-    // 流程图页、U-Net 训练页、评价页都有自己的完整控件，
-    // 继续沿用共享图形视图会把它挤掉或盖住评价图表。
-    if ( tab==TabFlow || tab==TabUnet || tab==TabEval ) return;
+    // 流程图 / 属性 / U-Net / 预测 / 评价 / 日志页都有自己的完整控件，
+    // 继续沿用共享图形视图会把它挤掉或盖住这些页面的图表。
+    if ( tab==TabFlow || tab==TabAttr || tab==TabUnet
+      || tab==TabPred || tab==TabEval || tab==TabLog ) return;
     QWidget* page = viewtabs_->widget( tab );
     if ( !page ) return;
     QLayout* lay = page->layout();
@@ -2923,6 +3291,9 @@ void uiGeoDevKitWorkbenchDlg::renderView()
     }
     const int tab = viewtabs_ ? viewtabs_->currentIndex() : TabSection;
     if ( tab==TabFlow ) return;
+    if ( tab==TabAttr ) { refreshAttrPage(); return; }
+    if ( tab==TabPred ) { refreshPredPage(); return; }
+    if ( tab==TabLog ) return;
     if ( tab==TabSection ) renderSectionInline();
     else if ( tab==TabPlan ) renderPlan();
     else if ( tab==TabThree ) renderOrtho3D();
@@ -3670,8 +4041,14 @@ void uiGeoDevKitWorkbenchDlg::resetView()
 
 void uiGeoDevKitWorkbenchDlg::logMsg( const QString& msg )
 {
-    if ( !logfld_ ) return;
-    logfld_->appendPlainText( msg );
+    if ( logfld_ ) logfld_->appendPlainText( msg );
+    // 日志页：镜像所有日志，保持与底部日志区一致。
+    if ( logpagefld_ )
+    {
+	logpagefld_->appendPlainText( msg );
+	logpagefld_->verticalScrollBar()->setValue(
+	    logpagefld_->verticalScrollBar()->maximum() );
+    }
 }
 
 

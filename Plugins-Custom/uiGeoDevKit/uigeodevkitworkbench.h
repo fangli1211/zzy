@@ -90,10 +90,12 @@ public:
     static void		showWorkbench();
 
 private:
-    // 视图页签顺序：新增流程图后，原先的剖面/平面/三维/评价整体后移一位。
+    // 视图页签顺序：对齐参考软件九页签
+    // 流程图 / 剖面 / 平面 / 三维 / 属性 / U-Net / 预测 / 评价 / 日志。
+    // 保留 TabUnet=5 与历史一致；TabEval 由 4 变为 7，调用处均用符号常量。
     enum ViewTab {
 	TabFlow=0, TabSection=1, TabPlan=2, TabThree=3,
-	TabEval=4, TabUnet=5
+	TabAttr=4, TabUnet=5, TabPred=6, TabEval=7, TabLog=8
     };
 
     //---- UI construction -------------------------------------------------
@@ -105,6 +107,13 @@ private:
     QWidget*	buildBrowserPage();
     QWidget*	buildNodeInspector();
     QWidget*	buildUnetPage();
+    QWidget*	buildAttrPage();	// 属性页：对齐原软件 attribute-panel
+    QWidget*	buildPredPage();	// 预测页：对齐原软件 prediction-panel
+    QWidget*	buildLogPage();		// 日志页：对齐原软件 log-panel
+    void		refreshAttrPage();
+    void		refreshPredPage();
+    void		exportPredPNG();
+    void		evaluateExistingProbability(); // 评价已有概率（不重跑 U-Net）
     QWidget*	buildEvalPage();	// 评价页：对齐原软件 evaluation-panel
     void		refreshEvaluationPage();
     void		drawEvalProbability();
@@ -361,6 +370,26 @@ private:
     QLabel*		unetlabelinfo_	= nullptr;
     QLabel*		unetpredinfo_	= nullptr;
     QListWidget*	unetpairlist_	= nullptr;
+    // 训练完成统计卡（对齐原软件 training-stats）
+    QLabel*		traintotalval_	= nullptr;   // 训练样本
+    QLabel*		trainvalval_	= nullptr;   // 验证样本
+    QLabel*		trainlossval_	= nullptr;   // 最终训练损失
+    QLabel*		trainvallossval_= nullptr;   // 验证损失
+    QString		trainstatstext_;             // 训练统计文本（供报告/导出）
+
+    // 属性页（对齐原软件 attribute-panel）
+    QLabel*		attrview_	= nullptr;   // 属性图显示
+    QLabel*		attrviewinfo_	= nullptr;   // 属性页元信息
+    QComboBox*	attrpalcombo_	= nullptr;   // 属性页色标
+    // 预测页（对齐原软件 prediction-panel）
+    QLabel*		predview_	= nullptr;   // 断层概率图显示
+    QLabel*		predviewinfo_	= nullptr;   // 预测页元信息
+    QLabel*		predviewstatus_	= nullptr;   // 预测页状态
+    QSlider*	predthrslider_	= nullptr;   // 预测页阈值滑块
+    QLabel*		predthrval_	= nullptr;   // 阈值数值
+    QComboBox*	predpalcombo_	= nullptr;   // 断层概率色标
+    // 日志页（对齐原软件 log-panel）
+    QPlainTextEdit* logpagefld_	= nullptr;   // 日志页独立文本视图
     QString		unetimdir_;
     QString		unetlabdir_;
     QStringList		unetimages_;
