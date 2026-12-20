@@ -479,11 +479,20 @@ void uiGeoDevKitWorkbenchDlg::buildMainUI()
     noderow->addWidget( addnode );
     noderow->addStretch( 1 );
     ll->addLayout( noderow );
+    QHBoxLayout* orderrow = new QHBoxLayout;
+    QPushButton* upbtn = new QPushButton( QStringLiteral("↑ 上移") );
+    QPushButton* downbtn = new QPushButton( QStringLiteral("↓ 下移") );
+    upbtn->setToolTip( QStringLiteral("将选中的流程子模块上移一位（可撤销）") );
+    downbtn->setToolTip( QStringLiteral("将选中的流程子模块下移一位（可撤销）") );
+    orderrow->addWidget( upbtn ); orderrow->addWidget( downbtn );
+    ll->addLayout( orderrow );
     QHBoxLayout* actrow = new QHBoxLayout;
     QPushButton* delb = new QPushButton( QStringLiteral("删除此模块") );
     QPushButton* undob = new QPushButton( QStringLiteral("撤销编辑") );
     actrow->addWidget( delb ); actrow->addWidget( undob );
     ll->addLayout( actrow );
+    QObject::connect( upbtn, &QPushButton::clicked, this, [this](){ moveNode(-1); } );
+    QObject::connect( downbtn, &QPushButton::clicked, this, [this](){ moveNode(1); } );
     QObject::connect( delb, &QPushButton::clicked, this, [this](){ removeNode(); } );
     QObject::connect( undob, &QPushButton::clicked, this, [this](){
 	undoFlowEdit();

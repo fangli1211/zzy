@@ -317,9 +317,38 @@ void uiGeoDevKitWorkbenchDlg::undoFlowEdit()
 }
 
 
-void uiGeoDevKitWorkbenchDlg::moveNode( int )
+void uiGeoDevKitWorkbenchDlg::moveNode( int delta )
 {
-    // 预留：节点顺序目前由添加顺序决定，界面保留上移/下移入口。
+    if ( selnode_<0 || selnode_>=nodes_.size() ) return;
+    const int from = selnode_;
+    const int to   = from + delta;
+    if ( to<0 || to>=nodes_.size() )
+    {
+	logMsg( delta<0 ? QStringLiteral("已在第一个模块，无法再上移。")
+			: QStringLiteral("已在最后一个模块，无法再下移。") );
+	return;
+    }
+
+    pushFlowUndo();
+
+    // 节点与运行状态一起交换，避免排序后状态错位。
+    if ( nodestatus_.size()!=nodes_.size() )
+	nodestatus_.resize( nodes_.size() );
+
+    WBNode tmpn = nodes_[from];
+    nodes_[from] = nodes_[to];
+    nodes_[to]   = tmpn;
+
+    QString tmps = nodestatus_[from];
+    nodestatus_[from] = nodestatus_[to];
+    nodestatus_[to]   = tmps;
+
+    selnode_ = to;
+    refreshFlowList();
+    renderInspector();
+    setStatus( QStringLiteral("已调整模块顺序") );
+    logMsg( QStringLiteral("模块「%1」移至第 %2 位")
+	.arg( nodeName(nodes_[to].type) ).arg(to+1) );
 }
 
 

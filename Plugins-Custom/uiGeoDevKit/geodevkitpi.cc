@@ -448,10 +448,17 @@ void uiGeoDevKitMgr::showInvDlg( CallBacker* )
 void uiGeoDevKitMgr::showAbout( CallBacker* )
 {
     uiMSG().message( tr(
-	"Geological Interpretation Toolkit 0.1.0 (P0 skeleton). "
-	"External PLUGIN_DIR plugin for OpendTect v8.1.0. "
-	"Planned modules: DWT volume (P1), interpretation wizards and DXF "
-	"export (P2), U-Net bridge (P3)." ) );
+	"地质解释定制工具包（GeoDevKit）1.0\n"
+	"OpendTect v8.1.0 外部插件 · 地质解释定制工具包\n\n"
+	"已实现模块：\n"
+	"· 地震解释工作台（DWT-U-Net 属性识别 + 数据体浏览）\n"
+	"· 断层/层位交线、等值线、时深转换、剖面出图与 DXF 导出\n"
+	"· 三维体 DWT / MODWT 分解重构、小波域属性、多体 PCA\n"
+	"· U-Net / ONNX 推理、MATLAB 双后端\n"
+	"· 波场正演 Fomo（2D/3D）、全波形反演 FWI（2D/3D 声波·弹性波）\n"
+	"· 叠后地震反演（井震标定/低频模型/P阻抗/VpVs）与地质统计反演\n"
+	"· 叠前 AVO 同时反演、矿井雷达数据导入\n\n"
+	"深层 U-Net 权重为部署资产，需随交付单独放置。" ) );
 }
 
 
