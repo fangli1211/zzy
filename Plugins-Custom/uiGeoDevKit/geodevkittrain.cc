@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <algorithm>
@@ -727,6 +728,10 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
     errmsg_.clear(); history_.clear();
     if ( impl_->samples_.empty() ) { errmsg_="no training samples"; return false; }
     if ( impl_->nodes_.empty() ) { errmsg_="model not loaded"; return false; }
+    // 可选进度文件（headless 自动验收用）：OD_GEODEVKIT_TRAIN_PROGRESS
+    // 每完成一个样本写一行，便于外部脚本判断训练速率与是否卡死。
+    const char* progfile = std::getenv("OD_GEODEVKIT_TRAIN_PROGRESS");
+    if ( progfile && *progfile ) { FILE* pf=std::fopen(progfile,"w"); if (pf) std::fclose(pf); }
 
     std::mt19937 rng(p.seed_);
     const int ns=(int)impl_->samples_.size();
@@ -804,6 +809,12 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
 	    // backward pass treats dY at softmax as the logit gradient directly.
 	    step++;
 	    impl_->applyGrad(grad,p,m,v,step);
+	    if ( progfile && *progfile )
+	    {
+		FILE* pf=std::fopen(progfile,"a");
+		if ( pf ) { std::fprintf(pf,"epoch %d/%d sample %d/%d step %d\n",
+		    ep+1,p.epochs_,si+1,(int)trainorder.size(),step); std::fclose(pf); }
+	    }
 	}
 	ei.loss_=totloss/std::max(1,totpx);
 	ei.acc_=(float)hit/std::max(1,totpx);
