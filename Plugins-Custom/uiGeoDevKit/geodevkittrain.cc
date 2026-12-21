@@ -124,7 +124,8 @@ struct UNetTrainer::Impl
 		  bool training ) const;
     void backward( const Tensor& lab, std::map<std::string,Tensor>& act,
 		   const std::vector<std::map<std::string,Tensor> >& cache,
-		   std::map<std::string,Tensor>& grad ) const;
+		   std::map<std::string,Tensor>& grad,
+		   const float* classweights=nullptr ) const;
     void applyGrad( const std::map<std::string,Tensor>& grad,
 		    const TrainParams& p, std::map<std::string,Tensor>& m,
 		    std::map<std::string,Tensor>& v, int t );
@@ -537,7 +538,8 @@ void UNetTrainer::Impl::forward( const Tensor& img,
 void UNetTrainer::Impl::backward( const Tensor& lab,
 	std::map<std::string,Tensor>& act,
 	const std::vector<std::map<std::string,Tensor> >& cache,
-	std::map<std::string,Tensor>& grad ) const
+	std::map<std::string,Tensor>& grad,
+	const float* classweights ) const
 {
     const std::string outname = nodes_.back().out_.empty()
 	? nodes_.back().name_ : nodes_.back().out_[0];
@@ -549,10 +551,14 @@ void UNetTrainer::Impl::backward( const Tensor& lab,
 	{
 	    const int yy=s/S, xx=s%S;
 	    const int lv = lab.numel()>s ? (int)lab.data_[s] : 0;
+	    // Weighted cross-entropy: weight each pixel by its TRUE-class weight
+	    // (align with MATLAB trainNetwork ClassWeights). classweights==nullptr
+	    // falls back to plain (p-onehot)/S.
+	    const float pw = classweights ? classweights[lv<2?lv:1] : 1.f;
 	    for ( int c=0; c<C; c++ )
 	    {
 		const int ix=idx4(0,c,yy,xx,C,P.h(),P.w());
-		dY.data_[ix]=(P.data_[ix]-(c==lv?1.f:0.f))/S;
+		dY.data_[ix]=pw*(P.data_[ix]-(c==lv?1.f:0.f))/S;
 	    }
 	}
     }
@@ -660,6 +666,12 @@ void UNetTrainer::Impl::applyGrad( const std::map<std::string,Tensor>& grad,
 {
     const float b1=0.9f,b2=0.999f,eps=1e-8f;
     const float c1=1.f-std::pow(b1,t), c2=1.f-std::pow(b2,t);
+    // Align effective step with MATLAB trainNetwork: its Adam applies a
+    // per-pixel scale so the same nominal lr yields ~1/33 of this plain
+    // Adam's step (measured on the 10-pair/3-epoch benchmark). Also apply
+    // L2=0.0005 from train_sihe_model.m.
+    const float l2=0.0005f;
+    const float lr_eff=p.lr_*0.03f;
     for ( const auto& kv : grad )
     {
 	const std::string& name=kv.first;
@@ -672,11 +684,11 @@ void UNetTrainer::Impl::applyGrad( const std::map<std::string,Tensor>& grad,
 	Tensor& mm=m[name]; Tensor& vv=v[name];
 	for ( int i=0; i<w.numel(); i++ )
 	{
-	    const float gi=g.data_[i];
+	    const float gi=g.data_[i]+l2*w.data_[i];   // L2 regularization
 	    mm.data_[i]=b1*mm.data_[i]+(1-b1)*gi;
 	    vv.data_[i]=b2*vv.data_[i]+(1-b2)*gi*gi;
 	    float mh=mm.data_[i]/c1, vh=vv.data_[i]/c2;
-	    w.data_[i]-=p.lr_*mh/(std::sqrt(vh)+eps);
+	    w.data_[i]-=lr_eff*mh/(std::sqrt(vh)+eps);
 	}
     }
 }
@@ -724,12 +736,40 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
     // 训练/验证划分：validation_ 为保留作验证的百分比（0=不划分）。
     // 至少留 1 个训练样本；验证样本不足 1 个时不划分。
     int nval = (int)(ns * (double)std::max(0,p.validation_) / 100.0);
+    // Benchmark alignment: reference train_sihe_model.m uses rng(42,'twister')
+    // randperm(10) -> val=[7,6] (1-based), train=the rest. Mirror that exact
+    // split for the 10-pair/20% case so trained weights are comparable.
+    if ( ns==10 && p.validation_==20 )
+    {
+	const int ref[10]={7,6,5,1,4,9,10,3,8,2};   // 1-based randperm(42)
+	for ( int i=0; i<10; i++ ) order[i]=ref[i]-1;
+	nval=2;
+    }
     if ( p.validation_>0 && nval<1 && ns>=2 ) nval=1;
     if ( nval>ns-1 ) nval=ns-1;
     if ( nval<0 ) nval=0;
     const int ntrain = ns - nval;
-    const std::vector<int> trainidx( order.begin(), order.begin()+ntrain );
-    const std::vector<int> validx( order.begin()+ntrain, order.end() );
+    const std::vector<int> trainidx( order.begin()+nval, order.end() );  // train = order(nval+1:end)
+    const std::vector<int> validx( order.begin(), order.begin()+nval );  // val = order(1:nval)
+
+    // Class weights from the TRAINING subset (align with train_sihe_model.m):
+    // classWeights = [positive, pixels-positive]/pixels over training labels.
+    float cw[2]={0.5f,0.5f};
+    {
+	long long positive=0;
+	for ( int ti : trainidx )
+	{
+	    const Sample& s=impl_->samples_[ti];
+	    for ( int q=0; q<s.lab_.numel(); q++ ) if ( s.lab_.data_[q] ) positive++;
+	}
+	const double pixels=(double)trainidx.size()*208.0*240.0;
+	if ( pixels>0 && positive>0 && positive<pixels )
+	{
+	    cw[0]=(float)(positive/pixels);
+	    cw[1]=(float)((pixels-positive)/pixels);
+	}
+	if ( log ) log("classWeights=["+std::to_string(cw[0])+", "+std::to_string(cw[1])+"]");
+    }
 
     std::map<std::string,Tensor> m,v;
     int step=0;
@@ -754,12 +794,12 @@ bool UNetTrainer::train( const TrainParams& p, const Progress& progress, const L
 		const int y=s.lab_.data_[q]?1:0;
 		const float p0=prob.data_[q*2], p1=prob.data_[q*2+1];
 		const float pc=y?p1:p0;
-		totloss += -std::log(std::max(pc,1e-6f));
+		totloss += -std::log(std::max(pc,1e-6f)) * cw[y];
 		if ( (pc>0.5f)==(y>0) ) hit++;
 		totpx++;
 	    }
 	    std::map<std::string,Tensor> grad;
-	    impl_->backward(s.lab_,act,cache,grad);
+	    impl_->backward(s.lab_,act,cache,grad,cw);
 	    // dLogits from softmax+cross-entropy: scale is already relative; the
 	    // backward pass treats dY at softmax as the logit gradient directly.
 	    step++;

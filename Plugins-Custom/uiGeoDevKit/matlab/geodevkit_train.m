@@ -35,6 +35,11 @@ if nargin < 11
 end
 
 try
+    % ---- align with the reference software (train_sihe_model.m) --------
+    % The reference seeds the global RNG with rng(42,'twister') at the very
+    % beginning, so the validation split is reproducible. Mirror that here
+    % so that same-parameter runs pick the SAME train/validation pairs.
+    rng(42, 'twister');
     fprintf('[gdk-train] start: img=%s lab=%s base=%s\n', imgDir, labDir, baseModel);
 
     % ---- verify inputs -------------------------------------------------
@@ -77,15 +82,18 @@ try
         'FileExtensions', '.png', 'ReadFcn', readLab);
 
     % ---- split validation ----------------------------------------------
-    nval = round(npairs * validationPct / 100);
+    % Mirror train_sihe_model.m exactly: floor(), unsorted order slices.
+    % With rng(42,'twister') and 10 pairs @ 20% this yields val=[7,6],
+    % train=[5 1 4 9 10 3 8 2] -- the same split as the reference tool.
+    order = randperm(npairs);
+    nval = floor(npairs * validationPct / 100);
     ntrain = npairs - nval;
     if nval > 0
-        idx = randperm(npairs);
-        valIdx = sort(idx(1:nval));
-        trainIdx = sort(idx(nval+1:end));
+        valIdx = order(1:nval);
+        trainIdx = order(nval+1:end);
     else
         valIdx = [];
-        trainIdx = 1:npairs;
+        trainIdx = order;
     end
     imdsTrain = subset(imds, trainIdx);
     pxdsTrain = subset(pxds, trainIdx);
@@ -94,10 +102,27 @@ try
         pxdsVal = subset(pxds, valIdx);
     end
 
+    % ---- class weights from the TRAINING subset -------------------------
+    % Reference: positive = sum([pairs(trainIndices).foreground]);
+    %            pixels   = numel(trainIndices)*208*240;
+    %            classWeights = [positive, pixels-positive]/pixels;
+    % This heavily up-weights the rare 'line' class (~0.96 vs 0.04) and is
+    % the main reason the reference has much higher recall than our old
+    % fixed [0.3, 0.7] weights.
+    positive = 0;
+    for i = 1:numel(trainIdx)
+        lab = readLabelPng(pairs(trainIdx(i)).lab);
+        positive = positive + double(sum(lab(:)));
+    end
+    pixels = numel(trainIdx) * 208 * 240;
+    classWeights = [positive, pixels - positive] / pixels;
+    fprintf('[gdk-train] classWeights=[%.6f %.6f] (positive=%d/%d)\n', ...
+        classWeights(1), classWeights(2), positive, pixels);
+
     % ---- build a layerGraph from the v1 weight file --------------------
     % trainNetwork with datastores needs a LayerGraph (not an assembled
     % DAGNetwork). buildGraphFromModel fills the weights for fine-tuning.
-    graph = buildGraphFromModel(baseModel, ~strcmpi(initMode, 'scratch'));
+    graph = buildGraphFromModel(baseModel, ~strcmpi(initMode, 'scratch'), classWeights);
     if strcmpi(initMode, 'scratch')
         fprintf('[gdk-train] initialising weights from scratch (He)\n');
     else
@@ -108,6 +133,7 @@ try
     args = {'MaxEpochs', epochs, ...
             'MiniBatchSize', batchSize, ...
             'InitialLearnRate', learnRate, ...
+            'L2Regularization', 0.0005, ...   % match train_sihe_model.m
             'Verbose', true, ...
             'VerboseFrequency', 1, ...
             'Plots', 'none', ...
@@ -117,7 +143,7 @@ try
     if nval > 0
         dsVal = combine(imdsVal, pxdsVal);
         args = [args, {'ValidationData', dsVal, ...
-                       'ValidationFrequency', max(1, floor(ntrain/batchSize))}];
+                       'ValidationFrequency', max(1, ceil(ntrain/batchSize))}];
     end
     opts = trainingOptions('adam', args{:});
 
@@ -285,7 +311,10 @@ function layer = findLayerByName(layers, name)
     end
 end
 
-function graph = buildGraphFromModel(modelFile, useWeights)
+function graph = buildGraphFromModel(modelFile, useWeights, classWeights)
+    if nargin < 3
+        classWeights = [];   % fall back to the weights stored in the model
+    end
     data = load(modelFile, 'model');
     if ~isfield(data, 'model')
         error('geodevkit:Model', '%s has no model variable', modelFile);
@@ -343,8 +372,12 @@ function graph = buildGraphFromModel(modelFile, useWeights)
             case 'SoftmaxLayer'
                 layer = softmaxLayer('Name', name);
             case 'PixelClassificationLayer'
+                cw = p.ClassWeights;
+                if ~isempty(classWeights)
+                    cw = classWeights;   % use dynamically computed weights
+                end
                 layer = pixelClassificationLayer('Name', name, ...
-                    'Classes', p.Classes, 'ClassWeights', p.ClassWeights);
+                    'Classes', p.Classes, 'ClassWeights', cw);
             otherwise
                 error('geodevkit:Model', 'unsupported layer: %s', s.kind);
         end
